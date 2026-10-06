@@ -57,4 +57,5 @@
     <include file="changelogs/52.add-slurm-clusters.yml" relativeToChangelogFile="true"/>
     <include file="changelogs/53.add_course_run_uid.yml" relativeToChangelogFile="true"/>
     <include file="changelogs/54.add_course_no_internet.yml" relativeToChangelogFile="true"/>
+    <include file="changelogs/55.add_login_announcement_content.yml" relativeToChangelogFile="true"/>
 </databaseChangeLog>
