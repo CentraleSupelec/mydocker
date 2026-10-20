@@ -83,7 +83,7 @@ public class InitAutoscalingService {
                 isAutoscalingInitializedMap.put(cluster.getName(), true);
                 logger.info(String.format("Successfully initialized autoscaling config for cluster %s", cluster.getName()));
             } catch (Exception e) {
-                logger.error(String.format("Could not initialize autoscaling config for cluster %s : %s", cluster.getName(), e.getMessage()), e);
+                logger.error(String.format("Could not initialize autoscaling config for cluster %s : %s", e.getMessage()), cluster.getName(), e);
             }
         } else {
             logger.debug(String.format("Autoscaling already initialized for cluster %s, skipping", cluster.getName()));
