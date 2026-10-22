@@ -1,5 +1,6 @@
 import { HttpErrorResponse, HttpEvent, HttpHandler, HttpInterceptor, HttpRequest } from '@angular/common/http';
 import { Inject, Injectable } from '@angular/core';
+import { ActivatedRouteSnapshot, Router } from '@angular/router';
 import { Observable, throwError } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { APP_CONFIG, IAppConfig } from "../../../app-config";
@@ -14,6 +15,7 @@ export class ForbiddenUnauthorizedInterceptor implements HttpInterceptor {
   constructor(
     private readonly tokenService: TokenService,
     private readonly authService: AuthService,
+    private readonly router: Router,
     @Inject(APP_CONFIG) config: IAppConfig
   ) {
     this.backUrl = config.back_url;
@@ -40,8 +42,35 @@ export class ForbiddenUnauthorizedInterceptor implements HttpInterceptor {
       console.error('Vous n\'êtes pas autorisé à faire cette action');
     }
     if (error.status === 401) {
-      this.authService.signOut('/login');
+      // The server refused the session: drop it. Only send the user to the login page when that
+      // does not lose the page they came for.
+      if (this.shouldRedirectToLogin()) {
+        this.authService.signOut('/login');
+      } else {
+        this.tokenService.cleanStorage();
+      }
     }
     return throwError(error);
+  }
+
+  private shouldRedirectToLogin(): boolean {
+    // At startup, before the initial navigation: a navigation here would replace it, and the guards
+    // of the address bar's page already send an anonymous user to the login page with redirectTo.
+    if (!this.router.navigated && this.router.getCurrentNavigation() === null) {
+      return false;
+    }
+    // The course access page works without a session and shows its form once the token is dropped.
+    return !this.isOnCourseAccessLink();
+  }
+
+  private isOnCourseAccessLink(): boolean {
+    let route: ActivatedRouteSnapshot | null = this.router.routerState.snapshot.root;
+    while (route) {
+      if (route.data['isMagicLink']) {
+        return true;
+      }
+      route = route.firstChild;
+    }
+    return false;
   }
 }
