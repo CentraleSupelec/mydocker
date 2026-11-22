@@ -89,6 +89,28 @@ public class ContainerStorage {
     }
 
 
+    /**
+     * Drops a final OK or KO that no page has read, so that a new start is not answered with the
+     * previous start's result. A PENDING or CHECKING record stays: its connection test compares
+     * against it, and would take a missing record for an obsolete one.
+     */
+    public void discardUnreadFinal(String userId, String courseId) {
+        String key = ContainerUtilsService.generateKey(userId, courseId);
+        lock(key);
+        try {
+            ContainerDto containerDto = this.containers.get(key);
+            if (containerDto != null
+                    && (ContainerStatusDto.OK.equals(containerDto.getStatus())
+                    || ContainerStatusDto.KO.equals(containerDto.getStatus()))) {
+                logger.debug("Discarding unread final container {} before a new start", key);
+                this.containers.remove(key);
+                this.containersStates.remove(key);
+            }
+        } finally {
+            unlock(key);
+        }
+    }
+
     public Optional<ContainerDto> getAdminContainer(Long courseId) {
         String key = generateAdminKey(String.valueOf(courseId));
         return Optional.ofNullable(this.containers.getOrDefault(key, null));

@@ -123,6 +123,9 @@ public class RequestContainerService {
     }
 
     public void requestContainer(ContainerRequest request) {
+        // The page polls before Go answers this request: an earlier final status left unread must
+        // not stand in for the answer to this one.
+        containerStorage.discardUnreadFinal(request.getUserID(), request.getCourseID());
         try {
             activityLogger.log(
                     request.getOptions().getForceRecreate()

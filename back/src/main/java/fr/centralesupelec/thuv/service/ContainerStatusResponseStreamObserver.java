@@ -26,8 +26,11 @@ public class ContainerStatusResponseStreamObserver implements StreamObserver<Con
     private final Cluster cluster;
 
     public void onNext(ContainerStatusResponse containerStatusResponse) {
+        // Never consume the record here: a read that removes it would take a final OK or KO away
+        // from the student's page whenever a tick lands before the watch is switched off, and the
+        // page would then wait on an empty answer with no end.
         ContainerDto containerDto = containerStorage.getContainer(
-                containerStatusResponse.getUserID(), containerStatusResponse.getCourseID()
+                containerStatusResponse.getUserID(), containerStatusResponse.getCourseID(), false
         ).orElse(null);
         logger.debug(
                 "ContainerStatusResponse received for courseId {} / userId {} / admin {} ; containerDto is {}",

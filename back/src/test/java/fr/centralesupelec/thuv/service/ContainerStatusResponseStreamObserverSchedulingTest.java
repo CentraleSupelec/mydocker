@@ -16,10 +16,13 @@ import org.mockito.MockitoAnnotations;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -84,6 +87,38 @@ class ContainerStatusResponseStreamObserverSchedulingTest {
     }
 
     @Test
+    void aTickAfterTheConnectionTestLeavesTheReadyEnvironmentForTheStudentsPage() {
+        ContainerDto containerDto = pendingContainerInStorage();
+        observer.onNext(runningResponse());
+
+        // The connection test stores OK, then switches the watch off; a tick already on its way
+        // still arrives.
+        containerDto.setStatus(ContainerStatusDto.OK);
+        containerStorage.addContainer(containerDto, USER_ID, COURSE_ID);
+        observer.onNext(runningResponse());
+
+        // The student's page is the one reader that consumes the final status.
+        Optional<ContainerDto> readByThePage = containerStorage.getContainer(USER_ID, COURSE_ID);
+        assertTrue(readByThePage.isPresent());
+        assertEquals(ContainerStatusDto.OK, readByThePage.get().getStatus());
+    }
+
+    @Test
+    void aSecondFailedTickLeavesTheFailureForTheStudentsPage() {
+        observer.setContainerStatusConfigureService(mock(ContainerStatusConfigureService.class));
+        pendingContainerInStorage();
+
+        // The first FAILED tick marks the environment KO and switches the watch off; a second one
+        // already on its way still arrives.
+        observer.onNext(failedResponse());
+        observer.onNext(failedResponse());
+
+        Optional<ContainerDto> readByThePage = containerStorage.getContainer(USER_ID, COURSE_ID);
+        assertTrue(readByThePage.isPresent());
+        assertEquals(ContainerStatusDto.KO, readByThePage.get().getStatus());
+    }
+
+    @Test
     void aRunningTickDoesNotQueueASecondTestWhileOneIsAlreadyScheduled() {
         ContainerDto containerDto = pendingContainerInStorage();
         when(containerTestConnectionTaskScheduler.containerScheduledDtoExists(anyString()))
@@ -107,6 +142,14 @@ class ContainerStatusResponseStreamObserverSchedulingTest {
         containerDto.setNeedsNewGpu(false);
         containerStorage.addContainer(containerDto, USER_ID, COURSE_ID);
         return containerDto;
+    }
+
+    private static ContainerStatusResponse failedResponse() {
+        return ContainerStatusResponse.newBuilder()
+                .setUserID(USER_ID)
+                .setCourseID(COURSE_ID)
+                .setState(ContainerStatusResponse.State.FAILED)
+                .build();
     }
 
     private static ContainerStatusResponse runningResponse() {
