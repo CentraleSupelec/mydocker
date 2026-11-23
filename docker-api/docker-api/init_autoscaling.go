@@ -36,6 +36,13 @@ func (s *server) InitAutoscaling(ctx context.Context, request *pb.InitAutoscalin
 			InstancesRegions:  instancesRegions,
 		}
 	}
+	// The back names the type an administrator just created or saved: if its autoscaling was
+	// stopped after failed Swarm joins, it starts again. A push naming no type resumes nothing.
+	if changedOwner := request.GetChangedOwner(); changedOwner != "" {
+		if scaleUpConfig.JoinFailures.resume(changedOwner) {
+			log.Infof("Autoscaling resumed for type %s", changedOwner)
+		}
+	}
 	// A push of the back is a complete list.
 	_, err := s.applyAutoscalingOwners(owners, false)
 	if err != nil {

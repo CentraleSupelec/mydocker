@@ -55,6 +55,16 @@ func (t *joinFailureTracker) recordJoin(owner string, node string) {
 	delete(t.failures, owner)
 }
 
+// resume forgets the count of owner, so that autoscaling creates VMs for it again. The VMs
+// already counted or seen in the Swarm stay recorded. It returns whether owner was paused.
+func (t *joinFailureTracker) resume(owner string) (wasPaused bool) {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+	wasPaused = len(t.failures[owner]) >= joinFailureThreshold
+	delete(t.failures, owner)
+	return wasPaused
+}
+
 // failureCount is the number of VMs counted for owner since its count was last reset.
 func (t *joinFailureTracker) failureCount(owner string) int {
 	t.lock.Lock()

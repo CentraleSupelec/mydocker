@@ -45,6 +45,9 @@ message CourseIdsByUserIdMapResponse {
 
 message InitAutoscalingRequest {
     map<string, OwnerAutoscalingConfig> owners = 1;
+    // The type (technical name) an administrator just created or saved, which caused this push.
+    // Empty on every other push (a deleted type, a deployment, the first push after a restart).
+    string changedOwner = 2;
 }
 
 enum StorageBackend {
