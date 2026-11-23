@@ -180,12 +180,6 @@ func (s *scaleUpService) createNodes(allGpus map[string]int64, existingGpus map[
 	missingGpus := make(map[string]int64)
 	s.scaleUpConfig.Lock.Lock()
 	for owner, ownerConfig := range s.scaleUpConfig.ScaleUpOwners {
-		if s.scaleUpConfig.JoinFailures.isPaused(owner) {
-			// Its VMs keep failing to join the Swarm: creating more would only bill them.
-			missingGpus[owner] = 0
-			s.logger.Warnf("Adding no node for owner '%s' : %d consecutive failed Swarm joins", owner, s.scaleUpConfig.JoinFailures.failureCount(owner))
-			continue
-		}
 		maxToAdd := ownerConfig.MaxNodesCount - existingGpus[owner]
 		desired := allGpus[owner] - existingGpus[owner] + ownerConfig.MinIdleNodesCount - ownerConfig.ManualNodesCount
 		if desired > maxToAdd {
