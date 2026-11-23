@@ -43,6 +43,7 @@ func newScaleDownService(dockerClient scaleDownDockerClient, logger *log.Entry, 
 		absentSince:      map[string]time.Time{},
 		expiredAbsent:    map[string]bool{},
 		now:              time.Now,
+		alert:            sendEmail,
 	}
 }
 
@@ -67,6 +68,8 @@ type scaleDownService struct {
 	// expiredAbsent holds, for the current run, the nodes absent from Swarm past the grace period.
 	expiredAbsent map[string]bool
 	now           func() time.Time
+	// alert sends the infra mail alert (subject, body); newScaleDownService sets it to sendEmail.
+	alert func(subject string, body string) error
 }
 
 var errNodeNotInSwarm = errors.New("node is not registered in Swarm")
@@ -220,8 +223,12 @@ func (s *scaleDownService) findNodesToDelete(terraformConfig *TerraformConfig) (
 
 	emptyNodesInTerraformByOwner, notEmptyNodesInTerraformByOwner, allNodesInTerraformByOwner := s.classifyEmptyNodesInTerraform(terraformConfig)
 
+	var stoppedOwners []string
 	s.scaleUpConfig.Lock.Lock()
 	for owner, _ := range allNodesInTerraformByOwner {
+		if s.countSwarmJoins(owner, allNodesInTerraformByOwner[owner]) {
+			stoppedOwners = append(stoppedOwners, owner)
+		}
 		// An orphan is no idle capacity: it is destroyed whatever MinIdleNodesCount says.
 		var emptyNodesInTerraform []string
 		for _, node := range emptyNodesInTerraformByOwner[owner] {
@@ -283,7 +290,55 @@ func (s *scaleDownService) findNodesToDelete(terraformConfig *TerraformConfig) (
 		// TODO Remove node not empty if count of existing nodes > c.MaxNodes
 	}
 	s.scaleUpConfig.Lock.Unlock()
+	// The mail may take long to send: announce the stops once the lock is released.
+	for _, owner := range stoppedOwners {
+		s.announceJoinFailureStop(owner)
+	}
 	return nodesToDelete, nil
+}
+
+// countSwarmJoins records, for a type in the list, its Terraform VMs seen in the Swarm as joins
+// and its VMs absent past the grace period as failed joins. It must be called with
+// scaleUpConfig.Lock held, and returns true when the type just reached the threshold.
+func (s *scaleDownService) countSwarmJoins(owner string, nodes []string) bool {
+	if _, exist := s.scaleUpConfig.ScaleUpOwners[owner]; !exist {
+		// A deleted or max 0 type is not autoscaled any more: its orphans raise no alert.
+		return false
+	}
+	tracker := &s.scaleUpConfig.JoinFailures
+	for _, node := range nodes {
+		if !s.expiredAbsent[strings.ToLower(node)] && s.swarmNodes[strings.ToLower(node)] != nil {
+			tracker.recordJoin(owner, node)
+		}
+	}
+	reached := false
+	for _, node := range nodes {
+		if !s.expiredAbsent[strings.ToLower(node)] {
+			continue
+		}
+		count, nodeReached := tracker.recordFailure(owner, node)
+		s.logger.Warnf("Node %s of type %s never joined Swarm, %d consecutive failed joins", node, owner, count)
+		reached = reached || nodeReached
+	}
+	return reached
+}
+
+// announceJoinFailureStop tells the team that autoscaling stopped creating VMs for owner. A
+// failed mail is only logged: the type stays stopped.
+func (s *scaleDownService) announceJoinFailureStop(owner string) {
+	s.logger.Errorf("Autoscaling stopped creating VMs for type %s after %d consecutive failed Swarm joins", owner, joinFailureThreshold)
+	body := fmt.Sprintf(
+		"Autoscaling stopped creating VMs for type %s after %d consecutive failed Swarm joins.\n"+
+			"VMs that never joined the Swarm: %s\n"+
+			"Creation resumes after a restart of the Go API.",
+		owner,
+		joinFailureThreshold,
+		strings.Join(s.scaleUpConfig.JoinFailures.failedNodes(owner), ", "),
+	)
+	err := s.alert(fmt.Sprintf("[Autoscaling stopped] type %s", owner), body)
+	if err != nil {
+		s.logger.Warnf("Unable to send the autoscaling stop alert for type %s : %v", owner, err)
+	}
 }
 
 func (s *scaleDownService) hasTasksRunning(nodeName string) (bool, error) {
