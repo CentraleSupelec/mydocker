@@ -119,6 +119,11 @@ func NewDeployUtils(dockerClient deployUtilsDockerClient) *DeployUtils {
 // or negative.
 const defaultDeployTimeout = 60 * time.Minute
 
+// maxAfterLimitCallTime bounds the Docker calls made once the limit is reached (the stop, then
+// the inspect, the last log read and the removal together), so a daemon that stops answering
+// cannot hold the deploy lock past the limit for ever.
+const maxAfterLimitCallTime = time.Minute
+
 // deployTimeout is the longest a deploy container may run before launchTerraform stops it.
 // It reads the configuration on every call.
 func deployTimeout() time.Duration {
@@ -134,6 +139,15 @@ func deployTimeout() time.Duration {
 		return defaultDeployTimeout
 	}
 	return timeout
+}
+
+// afterLimitCallTime is how long each group of Docker calls made after the limit may take: the
+// limit itself, at most maxAfterLimitCallTime.
+func afterLimitCallTime(limit time.Duration) time.Duration {
+	if limit < maxAfterLimitCallTime {
+		return limit
+	}
+	return maxAfterLimitCallTime
 }
 
 // deployTimeoutError is the error sent to the back when a deploy container reaches the limit.
@@ -254,8 +268,10 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 	if err != nil {
 		return err
 	}
-	deadline := time.NewTimer(limit)
-	defer deadline.Stop()
+	// The limit runs from here. Its context also bounds the periodic log reads, so a log
+	// request that stops answering cannot keep the wait from reaching the limit.
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), limit)
+	defer cancelWait()
 
 	response := &DeployStatus{
 		Status: pb.DeployResponse_RUNNING,
@@ -284,20 +300,23 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		case <-statusCh:
 			ticker.Stop()
 			running = false
-		case <-deadline.C:
+		case <-waitCtx.Done():
 			// Do not wait for ContainerWait after the stop: a failed stop leaves it blocked.
 			ticker.Stop()
 			running = false
 			timedOut = true
 			log.Errorf("Deploy container %s reached the time limit of %s, stopping it", deployContainer.ID, limit)
-			errStop := d.dockerClient.ContainerStop(context.TODO(), deployContainer.ID, nil)
+			stopCtx, cancelStop := context.WithTimeout(context.Background(), afterLimitCallTime(limit))
+			errStop := d.dockerClient.ContainerStop(stopCtx, deployContainer.ID, nil)
+			cancelStop()
 			if errStop != nil {
 				log.Errorf("Failed to stop deploy container %s: %s", deployContainer.ID, errStop)
 			}
 			response.Status = pb.DeployResponse_ERROR
 			response.Error = deployTimeoutError(limit)
 		case <-ticker.C:
-			errorLogs := d.retrieveLogsAndSend(
+			_, errorLogs := d.sendLogs(
+				waitCtx,
 				deployContainer.ID,
 				response,
 				callback)
@@ -311,7 +330,15 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		response.Status = pb.DeployResponse_DONE
 	}
 
-	c, err := d.dockerClient.ContainerInspect(context.TODO(), deployContainer.ID)
+	// After a timeout the remaining Docker calls are bounded too.
+	endCtx := context.TODO()
+	if timedOut {
+		var cancelEnd context.CancelFunc
+		endCtx, cancelEnd = context.WithTimeout(context.Background(), afterLimitCallTime(limit))
+		defer cancelEnd()
+	}
+
+	c, err := d.dockerClient.ContainerInspect(endCtx, deployContainer.ID)
 
 	// After a timeout the exit code is the one of the stop: the timeout status and error stay.
 	if err == nil && !timedOut {
@@ -321,25 +348,44 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		}
 	}
 
-	err = d.retrieveLogsAndSend(
+	sent, err := d.sendLogs(
+		endCtx,
 		deployContainer.ID,
 		response,
 		callback)
-	if err != nil {
+	if timedOut {
+		// The ERROR must reach the back even when the logs cannot be read.
+		if err == nil && !sent {
+			err = callback(response)
+		}
+		if err != nil {
+			log.Errorf("Failed to send the time limit error of deploy container %s: %s", deployContainer.ID, err)
+		}
+	} else if err != nil {
 		return err
 	}
 
 	if response.Status != pb.DeployResponse_ERROR || removeContainerOnError {
 		err = d.dockerClient.ContainerRemove(
-			context.TODO(),
+			endCtx,
 			deployContainer.ID,
 			types.ContainerRemoveOptions{
 				RemoveVolumes: false,
 				RemoveLinks:   false,
 			},
 		)
+	} else {
+		err = nil
 	}
 
+	if timedOut {
+		// The ERROR already went through the callback: a returned error would make the caller
+		// send a second message with no status.
+		if err != nil {
+			log.Errorf("Failed to remove deploy container %s after the time limit: %s", deployContainer.ID, err)
+		}
+		return nil
+	}
 	return err
 }
 
@@ -348,24 +394,33 @@ func (d *DeployUtils) retrieveLogsAndSend(
 	response *DeployStatus,
 	callback deployCallback) error {
 
+	_, err := d.sendLogs(context.TODO(), deployContainerId, response, callback)
+	return err
+}
+
+// sendLogs reads the logs of the deploy container into response and sends it. It tells
+// whether the response was sent: it is not when the logs cannot be read, which is only
+// logged. The error is the one of the callback.
+func (d *DeployUtils) sendLogs(
+	ctx context.Context,
+	deployContainerId string,
+	response *DeployStatus,
+	callback deployCallback) (bool, error) {
+
 	reader, err := d.dockerClient.ContainerLogs(
-		context.TODO(), deployContainerId, types.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
+		ctx, deployContainerId, types.ContainerLogsOptions{ShowStdout: true, ShowStderr: true})
 	if err != nil {
 		log.Error("failed to read logs for deploy container")
-	} else {
-		// Closed here rather than after a successful decode, so a decoding error does not leak
-		// the stream.
-		defer func() { _ = reader.Close() }()
-		logs, _, err := readTaskLogs(reader, 0)
-		if err != nil {
-			log.Error("failed to convert logs for deploy container")
-		} else {
-			response.Logs = logs
-			errSending := callback(response)
-			if errSending != nil {
-				return errSending
-			}
-		}
+		return false, nil
 	}
-	return nil
+	// Closed here rather than after a successful decode, so a decoding error does not leak
+	// the stream.
+	defer func() { _ = reader.Close() }()
+	logs, _, err := readTaskLogs(reader, 0)
+	if err != nil {
+		log.Error("failed to convert logs for deploy container")
+		return false, nil
+	}
+	response.Logs = logs
+	return true, callback(response)
 }
