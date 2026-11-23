@@ -119,9 +119,10 @@ func NewDeployUtils(dockerClient deployUtilsDockerClient) *DeployUtils {
 // or negative.
 const defaultDeployTimeout = 60 * time.Minute
 
-// maxAfterLimitCallTime bounds the Docker calls made once the limit is reached (the stop, then
-// the inspect, the last log read and the removal together), so a daemon that stops answering
-// cannot hold the deploy lock past the limit for ever.
+// maxAfterLimitCallTime bounds each Docker call made once the limit is reached (the stop, the
+// inspect, the last log read and the removal each get their own time), so a daemon that stops
+// answering cannot hold the deploy lock past the limit for ever, and one stalled call does not
+// use up the time of the next one.
 const maxAfterLimitCallTime = time.Minute
 
 // deployTimeout is the longest a deploy container may run before launchTerraform stops it.
@@ -141,8 +142,8 @@ func deployTimeout() time.Duration {
 	return timeout
 }
 
-// afterLimitCallTime is how long each group of Docker calls made after the limit may take: the
-// limit itself, at most maxAfterLimitCallTime.
+// afterLimitCallTime is how long each Docker call made after the limit may take: the limit
+// itself, at most maxAfterLimitCallTime.
 func afterLimitCallTime(limit time.Duration) time.Duration {
 	if limit < maxAfterLimitCallTime {
 		return limit
@@ -175,6 +176,33 @@ func (d *DeployUtils) isOlderThan(containerID string, limit time.Duration) bool 
 		return false
 	}
 	return time.Since(startedAt) > limit
+}
+
+// waitForContainer runs ContainerWait in its own goroutine and forwards its result, so a wait
+// request that stalls before handing out its channels cannot keep launchTerraform from
+// reaching the limit. The request uses waitCtx, so it ends with the limit at the latest; an
+// error caused by that context ending is not forwarded, the limit handles it. The goroutine
+// ends when quit is closed.
+func (d *DeployUtils) waitForContainer(
+	waitCtx context.Context,
+	containerID string,
+	quit <-chan struct{}) (<-chan containerTypes.ContainerWaitOKBody, <-chan error) {
+
+	statusOut := make(chan containerTypes.ContainerWaitOKBody, 1)
+	errOut := make(chan error, 1)
+	go func() {
+		statusCh, errCh := d.dockerClient.ContainerWait(waitCtx, containerID, containerTypes.WaitConditionNotRunning)
+		select {
+		case status := <-statusCh:
+			statusOut <- status
+		case err := <-errCh:
+			if err != nil && waitCtx.Err() == nil {
+				errOut <- err
+			}
+		case <-quit:
+		}
+	}()
+	return statusOut, errOut
 }
 
 func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback deployCallback, removeContainerOnError bool) error {
@@ -268,8 +296,9 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 	if err != nil {
 		return err
 	}
-	// The limit runs from here. Its context also bounds the periodic log reads, so a log
-	// request that stops answering cannot keep the wait from reaching the limit.
+	// The limit runs from here. Its context also bounds the wait request and the periodic log
+	// reads, so a Docker request that stops answering cannot keep the wait from reaching the
+	// limit.
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), limit)
 	defer cancelWait()
 
@@ -281,7 +310,9 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		return err
 	}
 	// Wait for completion and return logs
-	statusCh, errCh := d.dockerClient.ContainerWait(context.TODO(), deployContainer.ID, containerTypes.WaitConditionNotRunning)
+	quitWait := make(chan struct{})
+	defer close(quitWait)
+	statusCh, errCh := d.waitForContainer(waitCtx, deployContainer.ID, quitWait)
 	ticker := time.NewTicker(5 * time.Second)
 	running := true
 	timedOut := false
@@ -330,15 +361,18 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		response.Status = pb.DeployResponse_DONE
 	}
 
-	// After a timeout the remaining Docker calls are bounded too.
-	endCtx := context.TODO()
-	if timedOut {
-		var cancelEnd context.CancelFunc
-		endCtx, cancelEnd = context.WithTimeout(context.Background(), afterLimitCallTime(limit))
-		defer cancelEnd()
+	// After a timeout each remaining Docker call is bounded on its own, so a call that stalls
+	// until its deadline leaves the next one its full time.
+	endCallCtx := func() (context.Context, context.CancelFunc) {
+		if timedOut {
+			return context.WithTimeout(context.Background(), afterLimitCallTime(limit))
+		}
+		return context.TODO(), func() {}
 	}
 
-	c, err := d.dockerClient.ContainerInspect(endCtx, deployContainer.ID)
+	inspectCtx, cancelInspect := endCallCtx()
+	c, err := d.dockerClient.ContainerInspect(inspectCtx, deployContainer.ID)
+	cancelInspect()
 
 	// After a timeout the exit code is the one of the stop: the timeout status and error stay.
 	if err == nil && !timedOut {
@@ -348,11 +382,13 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		}
 	}
 
+	logsCtx, cancelLogs := endCallCtx()
 	sent, err := d.sendLogs(
-		endCtx,
+		logsCtx,
 		deployContainer.ID,
 		response,
 		callback)
+	cancelLogs()
 	if timedOut {
 		// The ERROR must reach the back even when the logs cannot be read.
 		if err == nil && !sent {
@@ -366,14 +402,16 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 	}
 
 	if response.Status != pb.DeployResponse_ERROR || removeContainerOnError {
+		removeCtx, cancelRemove := endCallCtx()
 		err = d.dockerClient.ContainerRemove(
-			endCtx,
+			removeCtx,
 			deployContainer.ID,
 			types.ContainerRemoveOptions{
 				RemoveVolumes: false,
 				RemoveLinks:   false,
 			},
 		)
+		cancelRemove()
 	} else {
 		err = nil
 	}
