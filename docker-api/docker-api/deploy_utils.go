@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"time"
 
@@ -93,6 +94,7 @@ type deployUtilsDockerClient interface {
 	ContainerLogs(ctx context.Context, container string, options types.ContainerLogsOptions) (io.ReadCloser, error)
 	ContainerRemove(ctx context.Context, container string, options types.ContainerRemoveOptions) error
 	ContainerStart(ctx context.Context, container string, options types.ContainerStartOptions) error
+	ContainerStop(ctx context.Context, containerID string, timeout *time.Duration) error
 	ContainerWait(ctx context.Context, container string, condition containerTypes.WaitCondition) (<-chan containerTypes.ContainerWaitOKBody, <-chan error)
 }
 
@@ -113,6 +115,54 @@ func NewDeployUtils(dockerClient deployUtilsDockerClient) *DeployUtils {
 	}
 }
 
+// defaultDeployTimeout is the limit used when DeployTimeout is absent, not a duration, zero
+// or negative.
+const defaultDeployTimeout = 60 * time.Minute
+
+// deployTimeout is the longest a deploy container may run before launchTerraform stops it.
+// It reads the configuration on every call.
+func deployTimeout() time.Duration {
+	if c.DeployTimeout == "" {
+		return defaultDeployTimeout
+	}
+	timeout, err := time.ParseDuration(c.DeployTimeout)
+	if err != nil {
+		log.Warnf("DeployTimeout %q is not a duration, using %s", c.DeployTimeout, defaultDeployTimeout)
+		return defaultDeployTimeout
+	}
+	if timeout <= 0 {
+		return defaultDeployTimeout
+	}
+	return timeout
+}
+
+// deployTimeoutError is the error sent to the back when a deploy container reaches the limit.
+func deployTimeoutError(limit time.Duration) string {
+	return fmt.Sprintf(
+		"Deployment stopped after reaching the time limit of %s: check the cluster VMs against the Terraform state, "+
+			"a stop during terraform apply can leave VMs outside of it",
+		limit)
+}
+
+// isOlderThan tells whether a container was started more than limit ago. A container whose
+// inspect fails or whose start time does not parse is not considered older.
+func (d *DeployUtils) isOlderThan(containerID string, limit time.Duration) bool {
+	inspected, err := d.dockerClient.ContainerInspect(context.TODO(), containerID)
+	if err != nil {
+		log.Warnf("Failed to inspect deploy container %s: %s", containerID, err)
+		return false
+	}
+	if inspected.ContainerJSONBase == nil || inspected.State == nil {
+		return false
+	}
+	startedAt, err := time.Parse(time.RFC3339Nano, inspected.State.StartedAt)
+	if err != nil {
+		log.Warnf("Failed to read the start time %q of deploy container %s: %s", inspected.State.StartedAt, containerID, err)
+		return false
+	}
+	return time.Since(startedAt) > limit
+}
+
 func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback deployCallback, removeContainerOnError bool) error {
 	var err error
 	err = d.dockerUtils.pullImage(c.DeployImage, true)
@@ -131,6 +181,8 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 	if err != nil {
 		return err
 	}
+	// Read before ContainerInspect below shadows the package configuration c.
+	limit := deployTimeout()
 
 	// Run deploy container
 	log.Debugf("Deploying %s on %s with payload %s", c.Environment, c.DeployImage, string(jsonConfig))
@@ -164,22 +216,31 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		return err
 	}
 	if len(containers) > 0 {
-		if containers[0].State == "exited" {
-			err = d.dockerClient.ContainerRemove(
-				context.TODO(),
-				containers[0].ID,
-				types.ContainerRemoveOptions{
-					RemoveVolumes: false,
-					RemoveLinks:   false,
-				},
-			)
-			if err != nil {
-				log.Errorf("Failed to clean before launch %s", err)
+		if containers[0].State != "exited" {
+			if !d.isOlderThan(containers[0].ID, limit) {
+				err := &SkippedError{Message: "A deploy container is already running"}
+				log.Debugf(err.Error())
 				return err
 			}
-		} else {
-			err := &SkippedError{Message: "A deploy container is already running"}
-			log.Debugf(err.Error())
+			// Nobody waits on a container older than the limit any more: stop it so it can be
+			// replaced by this deployment.
+			log.Warnf("Deploy container %s has been running for more than %s, stopping it", containers[0].ID, limit)
+			err = d.dockerClient.ContainerStop(context.TODO(), containers[0].ID, nil)
+			if err != nil {
+				log.Errorf("Failed to stop the deploy container older than %s: %s", limit, err)
+				return err
+			}
+		}
+		err = d.dockerClient.ContainerRemove(
+			context.TODO(),
+			containers[0].ID,
+			types.ContainerRemoveOptions{
+				RemoveVolumes: false,
+				RemoveLinks:   false,
+			},
+		)
+		if err != nil {
+			log.Errorf("Failed to clean before launch %s", err)
 			return err
 		}
 	}
@@ -193,6 +254,8 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 	if err != nil {
 		return err
 	}
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
 
 	response := &DeployStatus{
 		Status: pb.DeployResponse_RUNNING,
@@ -205,6 +268,7 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 	statusCh, errCh := d.dockerClient.ContainerWait(context.TODO(), deployContainer.ID, containerTypes.WaitConditionNotRunning)
 	ticker := time.NewTicker(5 * time.Second)
 	running := true
+	timedOut := false
 	for running {
 		select {
 		case err := <-errCh:
@@ -220,6 +284,18 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		case <-statusCh:
 			ticker.Stop()
 			running = false
+		case <-deadline.C:
+			// Do not wait for ContainerWait after the stop: a failed stop leaves it blocked.
+			ticker.Stop()
+			running = false
+			timedOut = true
+			log.Errorf("Deploy container %s reached the time limit of %s, stopping it", deployContainer.ID, limit)
+			errStop := d.dockerClient.ContainerStop(context.TODO(), deployContainer.ID, nil)
+			if errStop != nil {
+				log.Errorf("Failed to stop deploy container %s: %s", deployContainer.ID, errStop)
+			}
+			response.Status = pb.DeployResponse_ERROR
+			response.Error = deployTimeoutError(limit)
 		case <-ticker.C:
 			errorLogs := d.retrieveLogsAndSend(
 				deployContainer.ID,
@@ -237,7 +313,8 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 
 	c, err := d.dockerClient.ContainerInspect(context.TODO(), deployContainer.ID)
 
-	if err == nil {
+	// After a timeout the exit code is the one of the stop: the timeout status and error stay.
+	if err == nil && !timedOut {
 		if c.State.ExitCode != 0 {
 			response.Status = pb.DeployResponse_ERROR
 			response.Error = c.State.Error
