@@ -225,8 +225,9 @@ func (s *scaleDownService) findNodesToDelete(terraformConfig *TerraformConfig) (
 
 	var stoppedOwners []string
 	s.scaleUpConfig.Lock.Lock()
+	s.recordSwarmJoins(terraformConfig)
 	for owner, _ := range allNodesInTerraformByOwner {
-		if s.countSwarmJoins(owner, allNodesInTerraformByOwner[owner]) {
+		if s.countFailedJoins(owner, allNodesInTerraformByOwner[owner]) {
 			stoppedOwners = append(stoppedOwners, owner)
 		}
 		// An orphan is no idle capacity: it is destroyed whatever MinIdleNodesCount says.
@@ -297,20 +298,29 @@ func (s *scaleDownService) findNodesToDelete(terraformConfig *TerraformConfig) (
 	return nodesToDelete, nil
 }
 
-// countSwarmJoins records, for a type in the list, its Terraform VMs seen in the Swarm as joins
-// and its VMs absent past the grace period as failed joins. It must be called with
-// scaleUpConfig.Lock held, and returns true when the type just reached the threshold.
-func (s *scaleDownService) countSwarmJoins(owner string, nodes []string) bool {
+// recordSwarmJoins records, for the types in the list, every Terraform VM found in the Swarm
+// node list as a join, whatever its task lookup gave. It must be called with
+// scaleUpConfig.Lock held.
+func (s *scaleDownService) recordSwarmJoins(terraformConfig *TerraformConfig) {
+	for nodeName, workerConfig := range terraformConfig.NamedWorkers {
+		if _, exist := s.scaleUpConfig.ScaleUpOwners[workerConfig.Owner]; !exist {
+			continue
+		}
+		if s.swarmNodes[strings.ToLower(nodeName)] != nil {
+			s.scaleUpConfig.JoinFailures.recordJoin(workerConfig.Owner, nodeName)
+		}
+	}
+}
+
+// countFailedJoins records, for a type in the list, its VMs absent past the grace period as
+// failed joins. It must be called with scaleUpConfig.Lock held, and returns true when the type
+// just reached the threshold.
+func (s *scaleDownService) countFailedJoins(owner string, nodes []string) bool {
 	if _, exist := s.scaleUpConfig.ScaleUpOwners[owner]; !exist {
 		// A deleted or max 0 type is not autoscaled any more: its orphans raise no alert.
 		return false
 	}
 	tracker := &s.scaleUpConfig.JoinFailures
-	for _, node := range nodes {
-		if !s.expiredAbsent[strings.ToLower(node)] && s.swarmNodes[strings.ToLower(node)] != nil {
-			tracker.recordJoin(owner, node)
-		}
-	}
 	reached := false
 	for _, node := range nodes {
 		if !s.expiredAbsent[strings.ToLower(node)] {
