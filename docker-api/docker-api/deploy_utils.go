@@ -120,10 +120,16 @@ func NewDeployUtils(dockerClient deployUtilsDockerClient) *DeployUtils {
 const defaultDeployTimeout = 60 * time.Minute
 
 // maxAfterLimitCallTime bounds each Docker call made once the limit is reached (the stop, the
-// inspect, the last log read and the removal each get their own time), so a daemon that stops
-// answering cannot hold the deploy lock past the limit for ever, and one stalled call does not
-// use up the time of the next one.
+// inspect, the last log read and the removal each get their own time) and each call of the
+// recovery of a deploy container older than the limit, so a daemon that stops answering
+// cannot hold the deploy lock for ever, and one stalled call does not use up the time of the
+// next one.
 const maxAfterLimitCallTime = time.Minute
+
+// minAfterLimitCallTime is the least time each of those calls gets, whatever the limit: a
+// very short limit (a valid "1ns") must not give the stop a context that is over before the
+// request reaches Docker.
+const minAfterLimitCallTime = 2 * time.Second
 
 // deployTimeout is the longest a deploy container may run before launchTerraform stops it.
 // It reads the configuration on every call.
@@ -142,13 +148,17 @@ func deployTimeout() time.Duration {
 	return timeout
 }
 
-// afterLimitCallTime is how long each Docker call made after the limit may take: the limit
-// itself, at most maxAfterLimitCallTime.
+// afterLimitCallTime is how long each Docker call made after the limit, or during the
+// recovery of an old deploy container, may take: the limit itself, kept between
+// minAfterLimitCallTime and maxAfterLimitCallTime.
 func afterLimitCallTime(limit time.Duration) time.Duration {
-	if limit < maxAfterLimitCallTime {
-		return limit
+	if limit < minAfterLimitCallTime {
+		return minAfterLimitCallTime
 	}
-	return maxAfterLimitCallTime
+	if limit > maxAfterLimitCallTime {
+		return maxAfterLimitCallTime
+	}
+	return limit
 }
 
 // deployTimeoutError is the error sent to the back when a deploy container reaches the limit.
@@ -162,7 +172,9 @@ func deployTimeoutError(limit time.Duration) string {
 // isOlderThan tells whether a container was started more than limit ago. A container whose
 // inspect fails or whose start time does not parse is not considered older.
 func (d *DeployUtils) isOlderThan(containerID string, limit time.Duration) bool {
-	inspected, err := d.dockerClient.ContainerInspect(context.TODO(), containerID)
+	ctx, cancel := context.WithTimeout(context.Background(), afterLimitCallTime(limit))
+	inspected, err := d.dockerClient.ContainerInspect(ctx, containerID)
+	cancel()
 	if err != nil {
 		log.Warnf("Failed to inspect deploy container %s: %s", containerID, err)
 		return false
@@ -203,6 +215,13 @@ func (d *DeployUtils) waitForContainer(
 		}
 	}()
 	return statusOut, errOut
+}
+
+// progressResult is the outcome of one periodic log send.
+type progressResult struct {
+	logs string
+	sent bool
+	err  error
 }
 
 func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback deployCallback, removeContainerOnError bool) error {
@@ -258,6 +277,9 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		return err
 	}
 	if len(containers) > 0 {
+		// The clean-up calls are bounded: a Docker request that never answers here must not
+		// hold the lock and turn every later launch into a skip.
+		cleanCtx, cancelClean := context.Background(), func() {}
 		if containers[0].State != "exited" {
 			if !d.isOlderThan(containers[0].ID, limit) {
 				err := &SkippedError{Message: "A deploy container is already running"}
@@ -267,20 +289,24 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 			// Nobody waits on a container older than the limit any more: stop it so it can be
 			// replaced by this deployment.
 			log.Warnf("Deploy container %s has been running for more than %s, stopping it", containers[0].ID, limit)
-			err = d.dockerClient.ContainerStop(context.TODO(), containers[0].ID, nil)
+			stopCtx, cancelStop := context.WithTimeout(context.Background(), afterLimitCallTime(limit))
+			err = d.dockerClient.ContainerStop(stopCtx, containers[0].ID, nil)
+			cancelStop()
 			if err != nil {
 				log.Errorf("Failed to stop the deploy container older than %s: %s", limit, err)
 				return err
 			}
+			cleanCtx, cancelClean = context.WithTimeout(context.Background(), afterLimitCallTime(limit))
 		}
 		err = d.dockerClient.ContainerRemove(
-			context.TODO(),
+			cleanCtx,
 			containers[0].ID,
 			types.ContainerRemoveOptions{
 				RemoveVolumes: false,
 				RemoveLinks:   false,
 			},
 		)
+		cancelClean()
 		if err != nil {
 			log.Errorf("Failed to clean before launch %s", err)
 			return err
@@ -309,6 +335,38 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 	if err != nil {
 		return err
 	}
+
+	// The periodic log sends run in their own goroutine, one at a time, on a copy of the
+	// response: a send that blocks (the back stops reading the stream) cannot keep the limit
+	// from stopping the container. progressDone is nil when no send is in flight.
+	var progressDone chan progressResult
+	takeProgress := func(res progressResult) {
+		progressDone = nil
+		if res.sent {
+			response.Logs = res.logs
+		}
+	}
+	// waitProgress waits for the send in flight, if any, so the callback is never called by
+	// two goroutines at once. With a bound above zero it gives up after it and tells so.
+	waitProgress := func(bound time.Duration) (bool, error) {
+		if progressDone == nil {
+			return true, nil
+		}
+		var expired <-chan time.Time
+		if bound > 0 {
+			timer := time.NewTimer(bound)
+			defer timer.Stop()
+			expired = timer.C
+		}
+		select {
+		case res := <-progressDone:
+			takeProgress(res)
+			return true, res.err
+		case <-expired:
+			return false, nil
+		}
+	}
+
 	// Wait for completion and return logs
 	quitWait := make(chan struct{})
 	defer close(quitWait)
@@ -320,6 +378,9 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		select {
 		case err := <-errCh:
 			if err != nil {
+				if _, errProgress := waitProgress(0); errProgress != nil {
+					return errProgress
+				}
 				response.Error = err.Error()
 				response.Status = pb.DeployResponse_ERROR
 				errSending := callback(response)
@@ -345,16 +406,38 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 			}
 			response.Status = pb.DeployResponse_ERROR
 			response.Error = deployTimeoutError(limit)
-		case <-ticker.C:
-			_, errorLogs := d.sendLogs(
-				waitCtx,
-				deployContainer.ID,
-				response,
-				callback)
-			if errorLogs != nil {
-				return errorLogs
+		case res := <-progressDone:
+			takeProgress(res)
+			if res.err != nil {
+				return res.err
 			}
+		case <-ticker.C:
+			if progressDone != nil {
+				// The previous send is still in flight: skip this one.
+				break
+			}
+			progressDone = make(chan progressResult, 1)
+			go func(done chan<- progressResult, status DeployStatus) {
+				sent, errLogs := d.sendLogs(waitCtx, deployContainer.ID, &status, callback)
+				done <- progressResult{logs: status.Logs, sent: sent, err: errLogs}
+			}(progressDone, *response)
 		}
+	}
+
+	// The callback may be called again only once the periodic send in flight has ended. After
+	// a timeout that wait is bounded: a send still blocked after it means the stream is stuck,
+	// the final send is then given up so the lock is released.
+	callbackFree := true
+	if timedOut {
+		finished, errProgress := waitProgress(afterLimitCallTime(limit))
+		if !finished {
+			callbackFree = false
+			log.Errorf("A log send of deploy container %s is still blocked after the time limit, the time limit error is not sent", deployContainer.ID)
+		} else if errProgress != nil {
+			log.Errorf("Failed to send the logs of deploy container %s: %s", deployContainer.ID, errProgress)
+		}
+	} else if _, errProgress := waitProgress(0); errProgress != nil {
+		return errProgress
 	}
 
 	if response.Status == pb.DeployResponse_RUNNING {
@@ -382,23 +465,25 @@ func (d *DeployUtils) launchTerraform(terraformConfig *TerraformConfig, callback
 		}
 	}
 
-	logsCtx, cancelLogs := endCallCtx()
-	sent, err := d.sendLogs(
-		logsCtx,
-		deployContainer.ID,
-		response,
-		callback)
-	cancelLogs()
-	if timedOut {
-		// The ERROR must reach the back even when the logs cannot be read.
-		if err == nil && !sent {
-			err = callback(response)
+	if callbackFree {
+		logsCtx, cancelLogs := endCallCtx()
+		sent, err := d.sendLogs(
+			logsCtx,
+			deployContainer.ID,
+			response,
+			callback)
+		cancelLogs()
+		if timedOut {
+			// The ERROR must reach the back even when the logs cannot be read.
+			if err == nil && !sent {
+				err = callback(response)
+			}
+			if err != nil {
+				log.Errorf("Failed to send the time limit error of deploy container %s: %s", deployContainer.ID, err)
+			}
+		} else if err != nil {
+			return err
 		}
-		if err != nil {
-			log.Errorf("Failed to send the time limit error of deploy container %s: %s", deployContainer.ID, err)
-		}
-	} else if err != nil {
-		return err
 	}
 
 	if response.Status != pb.DeployResponse_ERROR || removeContainerOnError {
