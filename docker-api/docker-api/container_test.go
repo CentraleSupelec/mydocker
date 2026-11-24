@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -733,6 +734,115 @@ func (suite *ContainerTestSuite) TestVolumeInitRefusedChangeOwnerIsReported() {
 
 	suite.NoError(err, out)
 	suite.Contains(out, "volume-init refused: change_owner row 1 exit 1: chown: refused by test stub")
+}
+
+func (suite *ContainerTestSuite) TestStudentNetworking() {
+	savedOverlay, savedInternal := c.CaddyOverlayNetwork, c.CaddyInternalNetwork
+	defer func() { c.CaddyOverlayNetwork, c.CaddyInternalNetwork = savedOverlay, savedInternal }()
+	c.CaddyOverlayNetwork = "caddy-overlay"
+	c.CaddyInternalNetwork = "caddy-internal"
+	responsePorts := []*pb.ResponsePort{
+		{PortToMap: 8888, MapTo: 10101, ConnexionType: "HTTP"},
+		{PortToMap: 22, MapTo: 10102, ConnexionType: "SSH"},
+	}
+
+	for _, options := range []*pb.ContainerRequestOptions{nil, {}, {NoInternet: false}} {
+		network, ports, err := studentNetworking(options, responsePorts)
+		suite.NoError(err)
+		suite.Equal("caddy-overlay", network)
+		suite.Equal([]swarm.PortConfig{
+			{TargetPort: 8888, PublishedPort: 10101, Protocol: swarm.PortConfigProtocolTCP},
+			{TargetPort: 22, PublishedPort: 10102, Protocol: swarm.PortConfigProtocolTCP},
+		}, ports)
+	}
+
+	network, ports, err := studentNetworking(&pb.ContainerRequestOptions{NoInternet: true}, responsePorts)
+	suite.NoError(err)
+	suite.Equal("caddy-internal", network)
+	suite.Empty(ports)
+
+	c.CaddyInternalNetwork = ""
+	_, _, err = studentNetworking(&pb.ContainerRequestOptions{NoInternet: true}, responsePorts)
+	suite.Error(err)
+}
+
+type fakeNetworkInspector struct {
+	resource types.NetworkResource
+	err      error
+}
+
+func (f fakeNetworkInspector) NetworkInspect(ctx context.Context, networkID string, options types.NetworkInspectOptions) (types.NetworkResource, error) {
+	return f.resource, f.err
+}
+
+func (suite *ContainerTestSuite) TestRequireInternalNetwork() {
+	suite.NoError(requireInternalNetwork(fakeNetworkInspector{resource: types.NetworkResource{Internal: true}}, "caddy-internal"))
+	suite.Error(requireInternalNetwork(fakeNetworkInspector{resource: types.NetworkResource{Internal: false}}, "caddy-overlay"))
+	suite.Error(requireInternalNetwork(fakeNetworkInspector{err: fmt.Errorf("no such network")}, "missing"))
+}
+
+// The whole network side of a noInternet service spec: one network, the internal one, which is
+// also the Caddy ingress network, and no published port.
+func (suite *ContainerTestSuite) TestStudentServiceEndpointNoInternet() {
+	savedOverlay, savedInternal := c.CaddyOverlayNetwork, c.CaddyInternalNetwork
+	defer func() { c.CaddyOverlayNetwork, c.CaddyInternalNetwork = savedOverlay, savedInternal }()
+	c.CaddyOverlayNetwork = "caddy-overlay"
+	c.CaddyInternalNetwork = "caddy-internal"
+	responsePorts := []*pb.ResponsePort{
+		{PortToMap: 8888, ConnexionType: "HTTP", Hostname: "lab.example"},
+		{PortToMap: 22, ConnexionType: "SSH"},
+	}
+
+	network, ports, err := studentNetworking(&pb.ContainerRequestOptions{NoInternet: true}, responsePorts)
+	suite.Require().NoError(err)
+	labels := map[string]string{}
+	networks, endpoint := studentServiceEndpoint(labels, responsePorts, network, ports)
+
+	suite.Equal([]swarm.NetworkAttachmentConfig{{Target: "caddy-internal"}}, networks)
+	suite.Empty(endpoint.Ports)
+	suite.Equal("caddy-internal", labels["caddy_ingress_network"])
+	suite.Equal("lab.example", labels[fmt.Sprintf(CADDY_KEY, 0)])
+	suite.Equal("0", labels[fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, 8888)])
+}
+
+func (suite *ContainerTestSuite) TestStudentServiceEndpointWithInternet() {
+	savedOverlay := c.CaddyOverlayNetwork
+	defer func() { c.CaddyOverlayNetwork = savedOverlay }()
+	c.CaddyOverlayNetwork = "caddy-overlay"
+	responsePorts := []*pb.ResponsePort{{PortToMap: 8888, MapTo: 10101, ConnexionType: "HTTP", Hostname: "lab.example"}}
+
+	network, ports, err := studentNetworking(nil, responsePorts)
+	suite.Require().NoError(err)
+	labels := map[string]string{}
+	networks, endpoint := studentServiceEndpoint(labels, responsePorts, network, ports)
+
+	suite.Equal([]swarm.NetworkAttachmentConfig{{Target: "caddy-overlay"}}, networks)
+	suite.Equal([]swarm.PortConfig{{TargetPort: 8888, PublishedPort: 10101, Protocol: swarm.PortConfigProtocolTCP}}, endpoint.Ports)
+	suite.Equal("caddy-overlay", labels["caddy_ingress_network"])
+}
+
+func (suite *ContainerTestSuite) TestRestoreUnpublishedHostnames() {
+	labels := map[string]string{
+		fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, 8888): "1",
+		fmt.Sprintf(CADDY_KEY, 0):                  "other.example",
+		fmt.Sprintf(CADDY_KEY, 1):                  "lab.example",
+		fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, 9999): "x",
+	}
+	mapPorts := map[uint32]*pb.ResponsePort{
+		8888: {PortToMap: 8888, ConnexionType: "HTTP"},
+		8080: {PortToMap: 8080, ConnexionType: "HTTP"},
+		9999: {PortToMap: 9999, ConnexionType: "HTTP"},
+		22:   {PortToMap: 22, ConnexionType: "SSH"},
+		7000: {PortToMap: 7000, ConnexionType: "HTTP", Hostname: "published.example"},
+	}
+
+	restoreUnpublishedHostnames(mapPorts, labels)
+
+	suite.Equal("lab.example", mapPorts[8888].Hostname)
+	suite.Equal("", mapPorts[8080].Hostname, "no index label")
+	suite.Equal("", mapPorts[9999].Hostname, "bad index label")
+	suite.Equal("", mapPorts[22].Hostname, "not HTTP")
+	suite.Equal("published.example", mapPorts[7000].Hostname, "already set")
 }
 
 func TestContainerSuite(t *testing.T) {
