@@ -136,9 +136,14 @@ func volumeInitTaskEnded(state swarm.TaskState) bool {
 // refusal, or a task list error). The name is fixed per lab and the cron only
 // reaps completed one-shots, so without this the next start would hit a name
 // conflict. A leftover whose task still runs is left alone and reported: it
-// belongs to a start in progress.
+// belongs to a start in progress. The whole check is bounded by
+// leftoverCheckTimeout: a stalled Docker connection must not hold a start that
+// had no leftover to clear.
 func clearStaleVolumeInitService(dockerClient *client.Client, name string) error {
-	service, _, err := dockerClient.ServiceInspectWithRaw(context.TODO(), name, types.ServiceInspectOptions{})
+	ctx, cancel := context.WithTimeout(context.Background(), leftoverCheckTimeout)
+	defer cancel()
+
+	service, _, err := dockerClient.ServiceInspectWithRaw(ctx, name, types.ServiceInspectOptions{})
 	if err != nil {
 		if client.IsErrNotFound(err) {
 			return nil
@@ -149,7 +154,7 @@ func clearStaleVolumeInitService(dockerClient *client.Client, name string) error
 		return fmt.Errorf("service %s exists and is not a volume-init one-shot", name)
 	}
 
-	tasks, err := dockerClient.TaskList(context.TODO(), types.TaskListOptions{
+	tasks, err := dockerClient.TaskList(ctx, types.TaskListOptions{
 		Filters: filters.NewArgs(
 			filters.KeyValuePair{Key: "service", Value: service.ID},
 		),
@@ -164,8 +169,12 @@ func clearStaleVolumeInitService(dockerClient *client.Client, name string) error
 	}
 
 	log.Warnf("Removing leftover volume init service %s (%s)", name, service.ID)
-	return dockerClient.ServiceRemove(context.TODO(), service.ID)
+	return dockerClient.ServiceRemove(ctx, service.ID)
 }
+
+// leftoverCheckTimeout bounds clearStaleVolumeInitService. A variable so the
+// tests can shorten it.
+var leftoverCheckTimeout = 10 * time.Second
 
 // runVolumeInitService runs one volume-init one-shot to its end: it creates the
 // service, polls its task every 100 ms, logs the run, and removes the service

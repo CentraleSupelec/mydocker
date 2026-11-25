@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/swarm"
@@ -39,6 +40,7 @@ type leftoverDaemon struct {
 	refuseRemove bool
 	failTasks    bool
 	failInspect  bool
+	stallInspect time.Duration
 }
 
 func (d *leftoverDaemon) find(key string) *leftoverService {
@@ -51,6 +53,14 @@ func (d *leftoverDaemon) find(key string) *leftoverService {
 }
 
 func (d *leftoverDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	stall := d.stallInspect
+	d.mu.Unlock()
+	if stall > 0 && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/services/") && !strings.HasSuffix(r.URL.Path, "/logs") {
+		// A stalled lookup, outside the lock so the other calls go on
+		time.Sleep(stall)
+	}
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	key := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
@@ -190,6 +200,21 @@ func TestVolumeInitServiceRunsWhenTheLeftoverLookupFails(t *testing.T) {
 	require.NoError(t, runVolumeInitService(cli, oneShotSpec()))
 	assert.Equal(t, []string{"svc-1"}, d.removals())
 	assert.Empty(t, d.registered())
+}
+
+// A lookup that never answers is cut at leftoverCheckTimeout, and the start
+// goes on.
+func TestVolumeInitServiceRunsWhenTheLeftoverLookupStalls(t *testing.T) {
+	previous := leftoverCheckTimeout
+	leftoverCheckTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { leftoverCheckTimeout = previous })
+	cli, d := newLeftoverDaemon(t, swarm.TaskStateComplete)
+	d.set(func(d *leftoverDaemon) { d.stallInspect = time.Second })
+
+	started := time.Now()
+	require.NoError(t, runVolumeInitService(cli, oneShotSpec()))
+	assert.Less(t, time.Since(started), time.Second, "the start did not wait for the stalled lookup")
+	assert.Equal(t, []string{"svc-1"}, d.removals())
 }
 
 // Guard: a one-shot of the same name whose task still runs belongs to a start
