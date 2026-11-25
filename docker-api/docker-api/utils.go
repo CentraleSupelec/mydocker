@@ -258,7 +258,37 @@ func allMapValuesZero(input map[string]int64) bool {
 
 func wordPartToPosition(wordPart syntax.WordPart, start bool, wordContainsOnlyOnePart bool) int {
 	switch x := wordPart.(type) {
+	case *syntax.SglQuoted:
+		// Example 3: `sh -c 'start.sh -test="a b"'` => the word is one whole single-quoted string, we
+		// don't want to include the single quotes, and its content is kept byte for byte
+		// Example 4: `start.sh --opt='a b'` => we want to include the single quotes in the extracted part
+		// A $'...' word keeps the default rule
+		if !wordContainsOnlyOnePart || x.Dollar {
+			break
+		}
+		contentStart := int(x.Pos().Offset()) + 1
+		if start {
+			return contentStart
+		}
+		return contentStart + len(x.Value)
 	case *syntax.DblQuoted:
+		if len(x.Parts) == 0 {
+			// An empty "" (or $""): a whole word gives an empty argument, a part of a larger word
+			// is kept as written, quotes included
+			quoteStart := int(x.Pos().Offset())
+			if wordContainsOnlyOnePart {
+				return quoteStart
+			}
+			if start {
+				return quoteStart
+			}
+			width := len(`""`)
+			if x.Dollar {
+				width += len("$")
+			}
+			return quoteStart + width
+		}
+
 		offset := 0
 		if x.Dollar && start {
 			offset += 1
@@ -275,13 +305,11 @@ func wordPartToPosition(wordPart syntax.WordPart, start bool, wordContainsOnlyOn
 		} else {
 			return wordPartToPosition(x.Parts[len(x.Parts)-1], false, len(x.Parts) == 1) + offset
 		}
-	default:
-		if start {
-			return int(x.Pos().Offset())
-		} else {
-			return int(x.End().Offset())
-		}
 	}
+	if start {
+		return int(wordPart.Pos().Offset())
+	}
+	return int(wordPart.End().Offset())
 }
 
 func commandToParts(command string) []string {
@@ -291,6 +319,17 @@ func commandToParts(command string) []string {
 	p.Words(in, func(w *syntax.Word) bool {
 		start := wordPartToPosition(w.Parts[0], true, len(w.Parts) == 1)
 		end := wordPartToPosition(w.Parts[len(w.Parts)-1], false, len(w.Parts) == 1)
+		// Never slice outside the command: a position the parser reports differently than
+		// expected must not stop the Go API
+		if start < 0 {
+			start = 0
+		}
+		if end > len(command) {
+			end = len(command)
+		}
+		if end < start {
+			end = start
+		}
 		result = append(result, command[start:end])
 
 		return true
