@@ -121,14 +121,66 @@ func volumeInitServices(request *pb.ContainerRequest, name, runUid string, stude
 	return specs
 }
 
+// volumeInitTaskEnded tells whether a one-shot task will not run any more.
+func volumeInitTaskEnded(state swarm.TaskState) bool {
+	switch state {
+	case swarm.TaskStateComplete, swarm.TaskStateFailed, swarm.TaskStateRejected,
+		swarm.TaskStateShutdown, swarm.TaskStateOrphaned, swarm.TaskStateRemove:
+		return true
+	}
+	return false
+}
+
+// clearStaleVolumeInitService removes a volume-init one-shot left registered
+// under name by an earlier start whose removal did not go through (a Docker API
+// refusal, or a task list error). The name is fixed per lab and the cron only
+// reaps completed one-shots, so without this the next start would hit a name
+// conflict. A leftover whose task still runs is left alone and reported: it
+// belongs to a start in progress.
+func clearStaleVolumeInitService(dockerClient *client.Client, name string) error {
+	service, _, err := dockerClient.ServiceInspectWithRaw(context.TODO(), name, types.ServiceInspectOptions{})
+	if err != nil {
+		if client.IsErrNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if service.Spec.Name != name || service.Spec.Labels[oneShotLabel] != "true" {
+		return fmt.Errorf("service %s exists and is not a volume-init one-shot", name)
+	}
+
+	tasks, err := dockerClient.TaskList(context.TODO(), types.TaskListOptions{
+		Filters: filters.NewArgs(
+			filters.KeyValuePair{Key: "service", Value: service.ID},
+		),
+	})
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if !volumeInitTaskEnded(task.Status.State) {
+			return fmt.Errorf("volume init service %s is still running", name)
+		}
+	}
+
+	log.Warnf("Removing leftover volume init service %s (%s)", name, service.ID)
+	return dockerClient.ServiceRemove(context.TODO(), service.ID)
+}
+
 // runVolumeInitService runs one volume-init one-shot to its end: it creates the
 // service, polls its task every 100 ms, logs the run, and removes the service
 // once its task has ended. A failed or rejected task is an error: the lab must
 // not start on a volume it cannot write. The service is removed in that case
-// too: its name is fixed per lab and the cron only reaps completed one-shots,
-// so a leftover would make Swarm refuse the next start's one-shot.
+// too, and when its task list cannot be read: its name is fixed per lab and the
+// cron only reaps completed one-shots, so a leftover would make Swarm refuse
+// the next start's one-shot. A leftover from an earlier start whose removal
+// failed is cleared before the creation.
 func runVolumeInitService(dockerClient *client.Client, serviceSpec swarm.ServiceSpec) error {
 	log.Debugln("Full Command :", serviceSpec.TaskTemplate.ContainerSpec.Command[2])
+
+	if err := clearStaleVolumeInitService(dockerClient, serviceSpec.Name); err != nil {
+		return err
+	}
 
 	started := time.Now()
 	resp, err := dockerClient.ServiceCreate(context.TODO(), serviceSpec, types.ServiceCreateOptions{})
@@ -149,6 +201,7 @@ func runVolumeInitService(dockerClient *client.Client, serviceSpec swarm.Service
 			),
 		})
 		if err != nil {
+			remove()
 			return err
 		}
 
