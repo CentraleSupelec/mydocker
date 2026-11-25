@@ -38,6 +38,7 @@ type leftoverDaemon struct {
 	removed      []string
 	refuseRemove bool
 	failTasks    bool
+	failInspect  bool
 }
 
 func (d *leftoverDaemon) find(key string) *leftoverService {
@@ -82,6 +83,10 @@ func (d *leftoverDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJson(w, http.StatusOK, tasks)
 	case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/services/"):
+		if d.failInspect {
+			writeJson(w, http.StatusInternalServerError, types.ErrorResponse{Message: "inspect unavailable"})
+			return
+		}
 		s := d.find(key)
 		if s == nil {
 			writeJson(w, http.StatusNotFound, types.ErrorResponse{Message: "service " + key + " not found"})
@@ -171,6 +176,18 @@ func TestVolumeInitServiceRemovedWhenItsTaskListFails(t *testing.T) {
 	d.set(func(d *leftoverDaemon) { d.failTasks = true })
 
 	require.Error(t, runVolumeInitService(cli, oneShotSpec()))
+	assert.Equal(t, []string{"svc-1"}, d.removals())
+	assert.Empty(t, d.registered())
+}
+
+// The leftover check is best effort: a lookup the Docker API answers with an
+// error other than not found does not stop the start, which goes on as it did
+// before the check existed (any course, with or without a run uid).
+func TestVolumeInitServiceRunsWhenTheLeftoverLookupFails(t *testing.T) {
+	cli, d := newLeftoverDaemon(t, swarm.TaskStateComplete)
+	d.set(func(d *leftoverDaemon) { d.failInspect = true })
+
+	require.NoError(t, runVolumeInitService(cli, oneShotSpec()))
 	assert.Equal(t, []string{"svc-1"}, d.removals())
 	assert.Empty(t, d.registered())
 }

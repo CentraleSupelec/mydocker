@@ -174,12 +174,15 @@ func clearStaleVolumeInitService(dockerClient *client.Client, name string) error
 // too, and when its task list cannot be read: its name is fixed per lab and the
 // cron only reaps completed one-shots, so a leftover would make Swarm refuse
 // the next start's one-shot. A leftover from an earlier start whose removal
-// failed is cleared before the creation.
+// failed is cleared before the creation. Clearing is best effort: when it
+// fails (a Docker API error, a one-shot still running) the creation still
+// runs, so a start with no leftover does not depend on the extra calls, and a
+// leftover that stayed fails the start on the name conflict.
 func runVolumeInitService(dockerClient *client.Client, serviceSpec swarm.ServiceSpec) error {
 	log.Debugln("Full Command :", serviceSpec.TaskTemplate.ContainerSpec.Command[2])
 
 	if err := clearStaleVolumeInitService(dockerClient, serviceSpec.Name); err != nil {
-		return err
+		log.Warnf("Could not clear a leftover volume init service %s: %v", serviceSpec.Name, err)
 	}
 
 	started := time.Now()
