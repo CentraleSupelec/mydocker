@@ -535,104 +535,38 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 			})
 		}
 
+		studentVolume := false
 		if request.Options.UseStudentVolume {
-			if res, err := canCreateStudentVolume(dockerClient, request); res {
-				if fullCmd := buildVolumeInitCommand(request.Options.GetPaths(), request.Options.GetUid(), runUid); "" != fullCmd {
-					log.Debugln("Full Command :", fullCmd)
-
-					serviceSpec := swarm.ServiceSpec{
-						Annotations: swarm.Annotations{
-							Name: fmt.Sprintf("volume-init-%s", name),
-							// One-shot, like the save and the build: removed below once it
-							// completes, and reaped by label if this process never gets
-							// there. A leaked volume-init also keeps a mount on the student
-							// volume, which stops the plugin unmapping it.
-							Labels: map[string]string{oneShotLabel: "true"},
-						},
-						TaskTemplate: swarm.TaskSpec{
-							ContainerSpec: &swarm.ContainerSpec{
-								Image:   "alpine:3.22.2",
-								Command: []string{"sh", "-c", fullCmd},
-								User:    "root",
-								Mounts: []mount.Mount{
-									{
-										Type:   mount.TypeVolume,
-										Source: createStudentVolumeName(request.UserID),
-										Target: MOUNT_TARGET,
-										VolumeOptions: &mount.VolumeOptions{
-											DriverConfig: &mount.Driver{
-												Name: "centralesupelec/mydockervolume",
-												Options: map[string]string{
-													"size":        fmt.Sprintf("%d", c.StudentVolumeSize),
-													"mkfsOptions": "-O ^mmp",
-												},
-											},
-										},
-									},
-								},
-							},
-							RestartPolicy: &swarm.RestartPolicy{
-								Condition: swarm.RestartPolicyConditionNone,
-							},
-						},
-					}
-
-					started := time.Now()
-					resp, err := dockerClient.ServiceCreate(context.TODO(), serviceSpec, types.ServiceCreateOptions{})
-					if err != nil {
-						return err
-					}
-
-					for {
-						tasks, err := dockerClient.TaskList(context.TODO(), types.TaskListOptions{
-							Filters: filters.NewArgs(
-								filters.KeyValuePair{Key: "service", Value: resp.ID},
-							),
-						})
-						if err != nil {
-							return err
-						}
-
-						if len(tasks) == 0 {
-							time.Sleep(100 * time.Millisecond)
-							continue
-						}
-
-						task := tasks[0]
-						switch task.Status.State {
-						case swarm.TaskStateComplete:
-							logVolumeInit(dockerClient, serviceSpec.Name, task, time.Since(started))
-							goto Done
-						case swarm.TaskStateFailed, swarm.TaskStateRejected:
-							logVolumeInit(dockerClient, serviceSpec.Name, task, time.Since(started))
-							return fmt.Errorf("volume init service failed: %s", task.Status.Err)
-						}
-
-						time.Sleep(100 * time.Millisecond)
-					}
-				Done:
-					if err := dockerClient.ServiceRemove(context.TODO(), resp.ID); err != nil {
-						log.Errorf("Failed to remove service %s: %v", resp.ID, err)
-					}
-				}
-
-				mounts = append(mounts, mount.Mount{
-					Type:   mount.TypeVolume,
-					Source: createStudentVolumeName(request.UserID),
-					Target: request.Options.StudentVolumePath,
-					VolumeOptions: &mount.VolumeOptions{
-						DriverConfig: &mount.Driver{
-							Name: "centralesupelec/mydockervolume",
-							Options: map[string]string{
-								"size":        fmt.Sprintf("%d", c.StudentVolumeSize),
-								"mkfsOptions": "-O ^mmp",
-							},
-						},
-					},
-				})
-			} else {
+			res, err := canCreateStudentVolume(dockerClient, request)
+			if !res {
 				return err
 			}
+			studentVolume = true
+		}
+
+		// The volume-init one-shots, student volume then work volume, run
+		// before the lab service: a failed one fails the start.
+		for _, serviceSpec := range volumeInitServices(request, name, runUid, studentVolume) {
+			if err := runVolumeInitService(dockerClient, serviceSpec); err != nil {
+				return err
+			}
+		}
+
+		if studentVolume {
+			mounts = append(mounts, mount.Mount{
+				Type:   mount.TypeVolume,
+				Source: createStudentVolumeName(request.UserID),
+				Target: request.Options.StudentVolumePath,
+				VolumeOptions: &mount.VolumeOptions{
+					DriverConfig: &mount.Driver{
+						Name: "centralesupelec/mydockervolume",
+						Options: map[string]string{
+							"size":        fmt.Sprintf("%d", c.StudentVolumeSize),
+							"mkfsOptions": "-O ^mmp",
+						},
+					},
+				},
+			})
 		}
 	}
 	var labels map[string]string = make(map[string]string)

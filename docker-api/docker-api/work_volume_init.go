@@ -1,0 +1,167 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/swarm"
+	"github.com/docker/docker/client"
+	log "github.com/sirupsen/logrus"
+
+	pb "github.com/centralesupelec/mydocker/docker-api/protobuf"
+)
+
+// buildWorkVolumeInitCommand returns the shell command the volume-init service
+// runs on the work volume (saveStudentWork), or "" when there is nothing to do.
+//
+// It holds the run-uid ownership steps of the student volume, byte for byte
+// (root chown, capped walk, refusal markers), and nothing else: never the seed,
+// which would write into the volume and stop Docker copying the image's
+// directory into an empty work volume (FS backends), and no chmod or
+// change_owner rows, which belong to the student volume.
+func buildWorkVolumeInitCommand(runUid string) string {
+	if "" == runUid {
+		return ""
+	}
+	cmd := buildVolumeInitCommand(nil, "", runUid)
+	if !c.StudentVolumeSeed {
+		return cmd
+	}
+	// The student command puts the seed step first: drop it, so the ownership
+	// steps stay the very ones the student volume gets.
+	ids := strings.SplitN(runUid, ":", 2)
+	uid, gid := ids[0], ids[0]
+	if 2 == len(ids) {
+		gid = ids[1]
+	}
+	return strings.TrimPrefix(cmd, tolerate(buildVolumeSeedCommand(uid, gid), "seed")+" && ")
+}
+
+// volumeInitServiceSpec is the shape of every volume-init one-shot: alpine as
+// root, the command on one volume mounted at MOUNT_TARGET, no restart.
+func volumeInitServiceSpec(serviceName, command string, volume mount.Mount) swarm.ServiceSpec {
+	return swarm.ServiceSpec{
+		Annotations: swarm.Annotations{
+			Name: serviceName,
+			// One-shot, like the save and the build: removed once it completes,
+			// and reaped by label if this process never gets there. A leaked
+			// volume-init also keeps a mount on its volume, which stops the
+			// plugin unmapping it.
+			Labels: map[string]string{oneShotLabel: "true"},
+		},
+		TaskTemplate: swarm.TaskSpec{
+			ContainerSpec: &swarm.ContainerSpec{
+				Image:   "alpine:3.22.2",
+				Command: []string{"sh", "-c", command},
+				User:    "root",
+				Mounts:  []mount.Mount{volume},
+			},
+			RestartPolicy: &swarm.RestartPolicy{
+				Condition: swarm.RestartPolicyConditionNone,
+			},
+		},
+	}
+}
+
+// volumeInitServices returns the one-shot services create runs, in this order,
+// before it creates the lab service. studentVolume tells whether the lab mounts
+// the student volume (useStudentVolume, and canCreateStudentVolume said yes).
+func volumeInitServices(request *pb.ContainerRequest, name, runUid string, studentVolume bool) []swarm.ServiceSpec {
+	var specs []swarm.ServiceSpec
+	options := request.GetOptions()
+	if options == nil {
+		return specs
+	}
+
+	if studentVolume {
+		if command := buildVolumeInitCommand(options.GetPaths(), options.GetUid(), runUid); "" != command {
+			specs = append(specs, volumeInitServiceSpec(fmt.Sprintf("volume-init-%s", name), command, mount.Mount{
+				Type:   mount.TypeVolume,
+				Source: createStudentVolumeName(request.UserID),
+				Target: MOUNT_TARGET,
+				VolumeOptions: &mount.VolumeOptions{
+					DriverConfig: &mount.Driver{
+						Name: "centralesupelec/mydockervolume",
+						Options: map[string]string{
+							"size":        fmt.Sprintf("%d", c.StudentVolumeSize),
+							"mkfsOptions": "-O ^mmp",
+						},
+					},
+				},
+			}))
+		}
+	}
+
+	if options.SaveStudentWork {
+		if command := buildWorkVolumeInitCommand(runUid); "" != command {
+			// The lab's own work mount options: with no pre-creation, this first
+			// mount creates the volume.
+			specs = append(specs, volumeInitServiceSpec(fmt.Sprintf("volume-init-%s-work", name), command, mount.Mount{
+				Type:   mount.TypeVolume,
+				Source: name,
+				Target: MOUNT_TARGET,
+				VolumeOptions: &mount.VolumeOptions{
+					DriverConfig: &mount.Driver{
+						Name: "centralesupelec/mydockervolume",
+						Options: map[string]string{
+							"size":        fmt.Sprintf("%d", options.WorkdirSize),
+							"mkfsOptions": "-O ^mmp",
+						},
+					},
+				},
+			}))
+		}
+	}
+
+	return specs
+}
+
+// runVolumeInitService runs one volume-init one-shot to its end: it creates the
+// service, polls its task every 100 ms, logs the run, and removes the service
+// once it completes. A failed or rejected task is an error: the lab must not
+// start on a volume it cannot write.
+func runVolumeInitService(dockerClient *client.Client, serviceSpec swarm.ServiceSpec) error {
+	log.Debugln("Full Command :", serviceSpec.TaskTemplate.ContainerSpec.Command[2])
+
+	started := time.Now()
+	resp, err := dockerClient.ServiceCreate(context.TODO(), serviceSpec, types.ServiceCreateOptions{})
+	if err != nil {
+		return err
+	}
+
+	for {
+		tasks, err := dockerClient.TaskList(context.TODO(), types.TaskListOptions{
+			Filters: filters.NewArgs(
+				filters.KeyValuePair{Key: "service", Value: resp.ID},
+			),
+		})
+		if err != nil {
+			return err
+		}
+
+		if len(tasks) == 0 {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+
+		task := tasks[0]
+		switch task.Status.State {
+		case swarm.TaskStateComplete:
+			logVolumeInit(dockerClient, serviceSpec.Name, task, time.Since(started))
+			if err := dockerClient.ServiceRemove(context.TODO(), resp.ID); err != nil {
+				log.Errorf("Failed to remove service %s: %v", resp.ID, err)
+			}
+			return nil
+		case swarm.TaskStateFailed, swarm.TaskStateRejected:
+			logVolumeInit(dockerClient, serviceSpec.Name, task, time.Since(started))
+			return fmt.Errorf("volume init service failed: %s", task.Status.Err)
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+}
