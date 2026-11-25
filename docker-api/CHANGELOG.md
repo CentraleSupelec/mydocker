@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 this project does NOT adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+### Fixed
+- A course with a forced run uid and saved student work now starts. Its work volume (`{userId}-{courseId}`) stayed owned by root, so the image's start script failed on its first write and the task restarted until Swarm marked the service unstable. Before the lab starts, a volume-init one-shot (`volume-init-<name>-work`) now gives the work volume to the run uid with the ownership steps the student volume gets (root and direct entries, then the capped walk), the same refusal markers and the same log line, whether or not the student volume is on. It also re-owns a work volume left by a session under another uid. The work volume is never seeded and nothing is written into it. A course without a run uid gets no work-volume step, and the student volume's one-shot is unchanged
+- A volume-init one-shot whose task fails or is rejected is now removed before the start fails. Before, it stayed registered under its fixed name and Swarm refused the next start of the same lab. A leftover from an earlier start whose removal failed is cleared before the next one-shot is created, unless its task still runs. The check is best effort: when the Docker API cannot answer it, the one-shot is created as before
+
 ## 2.22.0
 ### Added
 - At startup the Go API pulls the complete list of autoscaled types of its cluster from the back (`GET <BackUrl>/internal/autoscaling/<BackClusterName>/compute-types`, token sent in `X-Autoscaling-Token`), in the background so the gRPC server serves meanwhile, retrying from 5 s up to every 5 min until a list is loaded. A push of the back loads it too and ends the retries. New config keys `BackUrl`, `BackClusterName` and `BackToken`; without `BackUrl` nothing is pulled
