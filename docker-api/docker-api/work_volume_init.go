@@ -123,8 +123,10 @@ func volumeInitServices(request *pb.ContainerRequest, name, runUid string, stude
 
 // runVolumeInitService runs one volume-init one-shot to its end: it creates the
 // service, polls its task every 100 ms, logs the run, and removes the service
-// once it completes. A failed or rejected task is an error: the lab must not
-// start on a volume it cannot write.
+// once its task has ended. A failed or rejected task is an error: the lab must
+// not start on a volume it cannot write. The service is removed in that case
+// too: its name is fixed per lab and the cron only reaps completed one-shots,
+// so a leftover would make Swarm refuse the next start's one-shot.
 func runVolumeInitService(dockerClient *client.Client, serviceSpec swarm.ServiceSpec) error {
 	log.Debugln("Full Command :", serviceSpec.TaskTemplate.ContainerSpec.Command[2])
 
@@ -132,6 +134,12 @@ func runVolumeInitService(dockerClient *client.Client, serviceSpec swarm.Service
 	resp, err := dockerClient.ServiceCreate(context.TODO(), serviceSpec, types.ServiceCreateOptions{})
 	if err != nil {
 		return err
+	}
+
+	remove := func() {
+		if err := dockerClient.ServiceRemove(context.TODO(), resp.ID); err != nil {
+			log.Errorf("Failed to remove service %s: %v", resp.ID, err)
+		}
 	}
 
 	for {
@@ -153,12 +161,12 @@ func runVolumeInitService(dockerClient *client.Client, serviceSpec swarm.Service
 		switch task.Status.State {
 		case swarm.TaskStateComplete:
 			logVolumeInit(dockerClient, serviceSpec.Name, task, time.Since(started))
-			if err := dockerClient.ServiceRemove(context.TODO(), resp.ID); err != nil {
-				log.Errorf("Failed to remove service %s: %v", resp.ID, err)
-			}
+			remove()
 			return nil
 		case swarm.TaskStateFailed, swarm.TaskStateRejected:
+			// Logs first: they go with the service.
 			logVolumeInit(dockerClient, serviceSpec.Name, task, time.Since(started))
+			remove()
 			return fmt.Errorf("volume init service failed: %s", task.Status.Err)
 		}
 
