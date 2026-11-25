@@ -161,7 +161,7 @@ func newLeftoverDaemon(t *testing.T, states ...swarm.TaskState) (*client.Client,
 	return cli, d
 }
 
-// The review's case: the first start fails and its removal is refused, so the
+// The first start fails and its removal is refused, so the
 // failed one-shot stays; once the Docker API recovers, the next start clears it
 // and runs.
 func TestVolumeInitServiceNextStartClearsALeftoverWhoseRemovalWasRefused(t *testing.T) {

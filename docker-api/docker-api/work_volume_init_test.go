@@ -11,8 +11,8 @@ import (
 	pb "github.com/centralesupelec/mydocker/docker-api/protobuf"
 )
 
-// A course with a run uid and saveStudentWork never started on CS (2026-11-25,
-// course 17): the lab runs as the run uid, but the root of its work volume, an
+// A course with a run uid and saveStudentWork never started in production:
+// the lab runs as the run uid, but the root of its work volume, an
 // RBD ext4 filesystem holding lost+found, stays root:root, so the image's start
 // script cannot write into workdirPath. Before the lab starts, the work volume
 // gets the ownership steps of the student volume (root chown and capped walk,
