@@ -84,6 +84,7 @@ type config struct {
 	StopScaleDownFilePath   string
 	ReverseProxyUrl         string
 	CaddyOverlayNetwork     string
+	CaddyInternalNetwork    string
 	CaddyTlsInternal        bool
 	CaddyTlsCertificatePath string
 	CaddyTlsKeyPath         string
@@ -470,6 +471,8 @@ func main() {
 	viper.SetDefault("StopScaleDownFilePath", "/etc/docker-api/stop-scale-down")
 	viper.SetDefault("ReverseProxyUrl", "localhost")
 	viper.SetDefault("CaddyOverlayNetwork", "caddy-overlay")
+	// Internal (no egress) overlay that Caddy also joins. Empty refuses noInternet labs.
+	viper.SetDefault("CaddyInternalNetwork", "")
 	viper.SetDefault("CaddyTlsInternal", false)
 	viper.SetDefault("CaddyTlsCertificatePath", "/etc/ssl/caddy_reverse_proxy/cert.pem")
 	viper.SetDefault("CaddyTlsKeyPath", "/etc/ssl/caddy_reverse_proxy/key.pem")

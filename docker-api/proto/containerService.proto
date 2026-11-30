@@ -176,6 +176,8 @@ message ContainerRequestOptions {
     string uid = 16;
     SlurmApiContainerParams slurmApiContainerParams = 17;
     string runUid = 18;
+    // Attach the lab only to the internal (no egress) overlay and publish no port.
+    bool noInternet = 19;
 }
 
 message ContainerRequest {

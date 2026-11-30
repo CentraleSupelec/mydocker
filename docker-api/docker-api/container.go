@@ -32,6 +32,9 @@ const (
 	CADDY_REVERSE_PROXY_VALUE                                 = "{{ upstreams %s }}"
 	CADDY_REVERSE_PROXY_STREAM_CLOSE_DELAY_KEY                = "caddy_%d.reverse_proxy.stream_close_delay"
 	PORT_TO_CADDY_INDEX_KEY                                   = "port_%d_caddy_index"
+	CADDY_FROM_INTERNAL_MATCHER_KEY                           = "caddy_%d.@from_internal.remote_ip"
+	CADDY_FROM_INTERNAL_RESPOND_KEY                           = "caddy_%d.respond"
+	CADDY_FROM_INTERNAL_RESPOND_VALUE                         = "@from_internal 403"
 	MYDOCKER_USERNAME                                         = "MYDOCKER_USERNAME"
 	MYDOCKER_PASSWORD                                         = "MYDOCKER_PASSWORD"
 	SLURM_API_KEY                                             = "SLURM_API_KEY"
@@ -132,17 +135,24 @@ func getOrCreateContainer(
 			}
 		}
 		response.ImageID = request.ImageID
-		portsArray, err := ports.Get(int64(len(request.Ports)))
-		log.Debugf("Got available ports %v", portsArray)
-		if err != nil {
-			setStartError(response, err)
-			out <- response
-			continue
+		// A noInternet lab publishes no port, so it takes none from the pool and its ports keep
+		// MapTo 0; its HTTP ports are reached through Caddy by hostname only.
+		var portsArray []interface{}
+		if !request.GetOptions().GetNoInternet() {
+			portsArray, err = ports.Get(int64(len(request.Ports)))
+			log.Debugf("Got available ports %v", portsArray)
+			if err != nil {
+				setStartError(response, err)
+				out <- response
+				continue
+			}
 		}
 		response.Ports = make([]*pb.ResponsePort, len(request.Ports))
 		for index, value := range request.Ports {
 			response.Ports[index] = convertRequestPortToResponsePort(value)
-			response.Ports[index].MapTo = portsArray[index].(uint32)
+			if portsArray != nil {
+				response.Ports[index].MapTo = portsArray[index].(uint32)
+			}
 			if value.ConnexionType == "HTTP" {
 				response.Ports[index].Hostname = fmt.Sprintf("%s.%s", strings.ReplaceAll(namesgenerator.GetRandomName(0), "_", "-"), c.ReverseProxyUrl)
 			}
@@ -426,6 +436,7 @@ func exist(
 				}
 			}
 		}
+		restoreUnpublishedHostnames(mapPorts, service.Spec.Labels)
 
 		var username string
 		var password string
@@ -461,6 +472,91 @@ func exist(
 	}
 }
 
+// restoreUnpublishedHostnames gives back the Caddy hostname of an HTTP port that is not published,
+// as in a noInternet lab, from the service labels. A port without an index label is left as is.
+func restoreUnpublishedHostnames(mapPorts map[uint32]*pb.ResponsePort, labels map[string]string) {
+	for targetPort, port := range mapPorts {
+		if port.ConnexionType != "HTTP" || port.Hostname != "" {
+			continue
+		}
+		index, ok := labels[fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, targetPort)]
+		if !ok {
+			continue
+		}
+		caddyIndex, err := strconv.Atoi(index)
+		if err != nil {
+			continue
+		}
+		port.Hostname = labels[fmt.Sprintf(CADDY_KEY, caddyIndex)]
+	}
+}
+
+// studentNetworking returns the network a student service joins, which is also the Caddy ingress
+// network, and its published ports. A noInternet lab joins only the internal overlay and publishes
+// no port: a published port goes through the ingress network, which routes out. Without a
+// configured internal overlay the lab is refused rather than started with internet access.
+func studentNetworking(options *pb.ContainerRequestOptions, responsePorts []*pb.ResponsePort) (string, []swarm.PortConfig, error) {
+	if options.GetNoInternet() {
+		if c.CaddyInternalNetwork == "" {
+			return "", nil, errors.New("noInternet requested but CaddyInternalNetwork is not configured")
+		}
+		return c.CaddyInternalNetwork, []swarm.PortConfig{}, nil
+	}
+	ports := []swarm.PortConfig{}
+	for _, port := range responsePorts {
+		ports = append(ports, swarm.PortConfig{
+			TargetPort:    port.PortToMap,
+			PublishedPort: port.MapTo,
+			Protocol:      swarm.PortConfigProtocolTCP,
+		})
+	}
+	return c.CaddyOverlayNetwork, ports, nil
+}
+
+type networkInspector interface {
+	NetworkInspect(ctx context.Context, networkID string, options types.NetworkInspectOptions) (types.NetworkResource, error)
+}
+
+// studentServiceEndpoint adds the Caddy labels of the HTTP ports and returns the network
+// attachments and the endpoint of a student service: the one network studentNetworking chose,
+// which is also the Caddy ingress network, and its published ports (none for noInternet).
+// With refuseFrom set, each site answers 403 to a request from those subnets.
+func studentServiceEndpoint(
+	labels map[string]string,
+	responsePorts []*pb.ResponsePort,
+	network string,
+	ports []swarm.PortConfig,
+	refuseFrom []string,
+) ([]swarm.NetworkAttachmentConfig, *swarm.EndpointSpec) {
+	caddyIndex := 0
+	for _, port := range responsePorts {
+		if port.ConnexionType == "HTTP" {
+			labels[fmt.Sprintf(CADDY_KEY, caddyIndex)] = port.Hostname
+			labels[fmt.Sprintf(CADDY_REVERSE_PROXY_KEY, caddyIndex)] = fmt.Sprintf(CADDY_REVERSE_PROXY_VALUE, strconv.FormatUint(uint64(port.PortToMap), 10))
+			labels[fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, port.PortToMap)] = strconv.FormatInt(int64(caddyIndex), 10)
+			labels[fmt.Sprintf(CADDY_REVERSE_PROXY_STREAM_CLOSE_DELAY_KEY, caddyIndex)] = c.CaddyStreamCloseDelay
+
+			if c.CaddyTlsInternal {
+				labels[fmt.Sprintf(CADDY_KEY+".tls", caddyIndex)] = "internal"
+			} else {
+				labels[fmt.Sprintf(CADDY_KEY+".tls", caddyIndex)] = fmt.Sprintf("%s %s", c.CaddyTlsCertificatePath, c.CaddyTlsKeyPath)
+			}
+			if len(refuseFrom) > 0 {
+				labels[fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, caddyIndex)] = strings.Join(refuseFrom, " ")
+				labels[fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, caddyIndex)] = CADDY_FROM_INTERNAL_RESPOND_VALUE
+			}
+			caddyIndex += 1
+		}
+	}
+
+	if caddyIndex != 0 {
+		labels["caddy_ingress_network"] = network
+	}
+
+	networks := []swarm.NetworkAttachmentConfig{{Target: network}}
+	return networks, &swarm.EndpointSpec{Ports: ports}
+}
+
 func getIPAdress(dockerClient *client.Client, monolithic bool) (string, error) {
 	nodes, err := dockerClient.NodeList(context.TODO(), types.NodeListOptions{})
 	if err != nil {
@@ -488,6 +584,32 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 	runUid, err := runUser(request.GetOptions())
 	if err != nil {
 		return err
+	}
+	network, ports, err := studentNetworking(request.GetOptions(), response.Ports)
+	if err != nil {
+		return err
+	}
+	var refuseFrom []string
+	if request.GetOptions().GetNoInternet() {
+		refuseFrom, err = requireInternalNetwork(dockerClient, network)
+		if err != nil {
+			return err
+		}
+		if err := requireRefusalComplete(); err != nil {
+			return err
+		}
+		// Same rule as the back: no port is published, so a port variable would become 0.
+		if strings.Contains(request.GetOptions().GetCommand(), "{{PORT[") {
+			return errors.New("noInternet: the command cannot use a port variable, no port is published")
+		}
+	}
+	if len(refuseFrom) == 0 {
+		refuseFrom = refusedSubnets(dockerClient)
+	}
+	if c.CaddyInternalNetwork != "" && len(refuseFrom) == 0 {
+		// This lab's site goes without the refusal: keep noInternet labs out until a pass that
+		// started after its service exists has added it.
+		defer beginUnprotectedStart()()
 	}
 
 	if request.Options != nil && request.Options.Command != "" {
@@ -591,36 +713,7 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 		}
 	}
 
-	ports := []swarm.PortConfig{}
-	caddyIndex := 0
-	for _, port := range response.Ports {
-		ports = append(ports, swarm.PortConfig{
-			TargetPort:    port.PortToMap,
-			PublishedPort: port.MapTo,
-			Protocol:      swarm.PortConfigProtocolTCP,
-		})
-
-		if port.ConnexionType == "HTTP" {
-			labels[fmt.Sprintf(CADDY_KEY, caddyIndex)] = port.Hostname
-			labels[fmt.Sprintf(CADDY_REVERSE_PROXY_KEY, caddyIndex)] = fmt.Sprintf(CADDY_REVERSE_PROXY_VALUE, strconv.FormatUint(uint64(port.PortToMap), 10))
-			labels[fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, port.PortToMap)] = strconv.FormatInt(int64(caddyIndex), 10)
-			labels[fmt.Sprintf(CADDY_REVERSE_PROXY_STREAM_CLOSE_DELAY_KEY, caddyIndex)] = c.CaddyStreamCloseDelay
-
-			if c.CaddyTlsInternal {
-				labels[fmt.Sprintf(CADDY_KEY+".tls", caddyIndex)] = "internal"
-			} else {
-				labels[fmt.Sprintf(CADDY_KEY+".tls", caddyIndex)] = fmt.Sprintf("%s %s", c.CaddyTlsCertificatePath, c.CaddyTlsKeyPath)
-			}
-			caddyIndex += 1
-		}
-	}
-
-	if caddyIndex != 0 {
-		labels["caddy_ingress_network"] = c.CaddyOverlayNetwork
-	}
-
-	networks := []swarm.NetworkAttachmentConfig{}
-	networks = append(networks, swarm.NetworkAttachmentConfig{Target: c.CaddyOverlayNetwork})
+	networks, endpoint := studentServiceEndpoint(labels, response.Ports, network, ports, refuseFrom)
 
 	var resources []swarm.GenericResource
 	for key, value := range request.GetOptions().GetGenericResources() {
@@ -661,9 +754,8 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 			Placement: &swarm.Placement{Constraints: constraints},
 			Networks:  networks,
 		},
-		EndpointSpec: &swarm.EndpointSpec{
-			Ports: ports,
-		}}
+		EndpointSpec: endpoint,
+	}
 	// Redact credential env vars (Slurm session key, container password) from
 	// the debug payload: they are secrets and must not land in logs.
 	logSpec := spec

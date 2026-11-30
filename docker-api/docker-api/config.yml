@@ -58,6 +58,9 @@ DeployEnvSecrets:
 PrecreateVolume: false
 ReverseProxyUrl: localhost
 CaddyOverlayNetwork: caddy-overlay
+# Internal overlay (docker network create --driver overlay --internal --attachable) that Caddy
+# also joins. Needed by courses with noInternet; unset refuses those labs.
+#CaddyInternalNetwork: caddy-internal
 CaddyTlsInternal: true
 ContainerStatusInterval: "1s"
 Monolithic: true
