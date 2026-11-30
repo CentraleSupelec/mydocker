@@ -517,56 +517,6 @@ type networkInspector interface {
 	NetworkInspect(ctx context.Context, networkID string, options types.NetworkInspectOptions) (types.NetworkResource, error)
 }
 
-// requireInternalNetwork refuses a noInternet lab unless its network was created with
-// --internal: a misconfigured CaddyInternalNetwork would otherwise give the lab egress.
-func requireInternalNetwork(inspector networkInspector, network string) error {
-	resource, err := inspector.NetworkInspect(context.TODO(), network, types.NetworkInspectOptions{})
-	if err != nil {
-		return fmt.Errorf("noInternet: cannot inspect network %s: %w", network, err)
-	}
-	if !resource.Internal {
-		return fmt.Errorf("noInternet: network %s is not internal", network)
-	}
-	return nil
-}
-
-// internalNetworkSubnets returns the subnets of the internal overlay. Caddy sits on that overlay,
-// so code in a noInternet lab can reach Caddy and ask it for any lab's hostname, including a lab
-// with internet. Every lab's site refuses requests from these subnets; a browser never comes from
-// them.
-func internalNetworkSubnets(inspector networkInspector, network string) ([]string, error) {
-	resource, err := inspector.NetworkInspect(context.TODO(), network, types.NetworkInspectOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("cannot inspect network %s: %w", network, err)
-	}
-	var subnets []string
-	for _, ipam := range resource.IPAM.Config {
-		if ipam.Subnet != "" {
-			subnets = append(subnets, ipam.Subnet)
-		}
-	}
-	if len(subnets) == 0 {
-		return nil, fmt.Errorf("network %s has no subnet", network)
-	}
-	return subnets, nil
-}
-
-// refusedSubnets returns the subnets every lab's Caddy site must refuse: none while
-// CaddyInternalNetwork is unset. A lookup failure is logged and the lab starts without the rule,
-// so the no-internet feature never blocks an ordinary lab; a noInternet lab was already refused by
-// requireInternalNetwork when the network cannot be inspected.
-func refusedSubnets(inspector networkInspector) []string {
-	if c.CaddyInternalNetwork == "" {
-		return nil
-	}
-	subnets, err := internalNetworkSubnets(inspector, c.CaddyInternalNetwork)
-	if err != nil {
-		log.Errorf("lab Caddy site starts without the internal-network refusal: %v", err)
-		return nil
-	}
-	return subnets
-}
-
 // studentServiceEndpoint adds the Caddy labels of the HTTP ports and returns the network
 // attachments and the endpoint of a student service: the one network studentNetworking chose,
 // which is also the Caddy ingress network, and its published ports (none for noInternet).
@@ -639,10 +589,15 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 	if err != nil {
 		return err
 	}
+	var refuseFrom []string
 	if request.GetOptions().GetNoInternet() {
-		if err := requireInternalNetwork(dockerClient, network); err != nil {
+		refuseFrom, err = requireInternalNetwork(dockerClient, network)
+		if err != nil {
 			return err
 		}
+	}
+	if len(refuseFrom) == 0 {
+		refuseFrom = refusedSubnets(dockerClient)
 	}
 
 	if request.Options != nil && request.Options.Command != "" {
@@ -746,7 +701,7 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 		}
 	}
 
-	networks, endpoint := studentServiceEndpoint(labels, response.Ports, network, ports, refusedSubnets(dockerClient))
+	networks, endpoint := studentServiceEndpoint(labels, response.Ports, network, ports, refuseFrom)
 
 	var resources []swarm.GenericResource
 	for key, value := range request.GetOptions().GetGenericResources() {

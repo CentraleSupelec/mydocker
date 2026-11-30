@@ -777,9 +777,15 @@ func (f fakeNetworkInspector) NetworkInspect(ctx context.Context, networkID stri
 }
 
 func (suite *ContainerTestSuite) TestRequireInternalNetwork() {
-	suite.NoError(requireInternalNetwork(fakeNetworkInspector{resource: types.NetworkResource{Internal: true}}, "caddy-internal"))
-	suite.Error(requireInternalNetwork(fakeNetworkInspector{resource: types.NetworkResource{Internal: false}}, "caddy-overlay"))
-	suite.Error(requireInternalNetwork(fakeNetworkInspector{err: fmt.Errorf("no such network")}, "missing"))
+	internal := types.NetworkResource{Internal: true}
+	internal.IPAM.Config = []network.IPAMConfig{{Subnet: "192.168.128.0/18"}}
+	subnets, err := requireInternalNetwork(fakeNetworkInspector{resource: internal}, "caddy-internal")
+	suite.NoError(err)
+	suite.Equal([]string{"192.168.128.0/18"}, subnets)
+	_, err = requireInternalNetwork(fakeNetworkInspector{resource: types.NetworkResource{Internal: false}}, "caddy-overlay")
+	suite.Error(err)
+	_, err = requireInternalNetwork(fakeNetworkInspector{err: fmt.Errorf("no such network")}, "missing")
+	suite.Error(err)
 }
 
 // The whole network side of a noInternet service spec: one network, the internal one, which is
@@ -861,6 +867,8 @@ func (suite *ContainerTestSuite) TestRefusedSubnets() {
 	savedInternal := c.CaddyInternalNetwork
 	defer func() { c.CaddyInternalNetwork = savedInternal }()
 
+	rememberSubnets("", nil)
+
 	c.CaddyInternalNetwork = ""
 	suite.Nil(refusedSubnets(fakeNetworkInspector{err: fmt.Errorf("must not be called")}))
 
@@ -869,6 +877,92 @@ func (suite *ContainerTestSuite) TestRefusedSubnets() {
 	withSubnet := types.NetworkResource{Internal: true}
 	withSubnet.IPAM.Config = []network.IPAMConfig{{Subnet: "192.168.128.0/18"}}
 	suite.Equal([]string{"192.168.128.0/18"}, refusedSubnets(fakeNetworkInspector{resource: withSubnet}))
+	// Once read, a failed inspect falls back to the last subnets.
+	suite.Equal([]string{"192.168.128.0/18"}, refusedSubnets(fakeNetworkInspector{err: fmt.Errorf("daemon busy")}))
+	rememberSubnets("", nil)
+}
+
+func (suite *ContainerTestSuite) TestApplyRefusalLabels() {
+	labels := map[string]string{
+		fmt.Sprintf(CADDY_KEY, 0):                  "lab.example",
+		fmt.Sprintf(CADDY_REVERSE_PROXY_KEY, 0):    "{{ upstreams 8888 }}",
+		fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, 8888): "0",
+		fmt.Sprintf(CADDY_KEY, 1):                  "vnc.example",
+		fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, 6080): "1",
+		"caddy_ingress_network":                    "caddy-overlay",
+	}
+	suite.True(applyRefusalLabels(labels, []string{"192.168.128.0/18"}))
+	for index := 0; index < 2; index++ {
+		suite.Equal("192.168.128.0/18", labels[fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, index)])
+		suite.Equal("@from_internal 403", labels[fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, index)])
+	}
+	// Already set: nothing to update.
+	suite.False(applyRefusalLabels(labels, []string{"192.168.128.0/18"}))
+	// No subnet known: nothing written.
+	suite.False(applyRefusalLabels(map[string]string{fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, 8888): "0", fmt.Sprintf(CADDY_KEY, 0): "x"}, nil))
+	// Labels the Go API did not write (no port_<n>_caddy_index) are left alone.
+	other := map[string]string{fmt.Sprintf(CADDY_KEY, 0): "(default_response)", "caddy_0.respond": "410"}
+	suite.False(applyRefusalLabels(other, []string{"192.168.128.0/18"}))
+	suite.Equal("410", other["caddy_0.respond"])
+}
+
+type fakeRefusalClient struct {
+	fakeNetworkInspector
+	services []swarm.Service
+	updated  map[string]swarm.ServiceSpec
+	failOn   string
+}
+
+func (f *fakeRefusalClient) ServiceList(ctx context.Context, options types.ServiceListOptions) ([]swarm.Service, error) {
+	return f.services, nil
+}
+
+func (f *fakeRefusalClient) ServiceUpdate(ctx context.Context, serviceID string, version swarm.Version, service swarm.ServiceSpec, options types.ServiceUpdateOptions) (types.ServiceUpdateResponse, error) {
+	if serviceID == f.failOn {
+		return types.ServiceUpdateResponse{}, fmt.Errorf("update out of sequence")
+	}
+	f.updated[serviceID] = service
+	return types.ServiceUpdateResponse{}, nil
+}
+
+// Labs started before the refusal existed get it by a label-only update; labs that have it and
+// a network-less config are left alone; a failed update does not stop the pass.
+func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
+	savedInternal := c.CaddyInternalNetwork
+	defer func() { c.CaddyInternalNetwork = savedInternal; rememberSubnets("", nil) }()
+	internal := types.NetworkResource{Internal: true}
+	internal.IPAM.Config = []network.IPAMConfig{{Subnet: "192.168.128.0/18"}}
+	lab := func(id string, withRefusal bool) swarm.Service {
+		labels := map[string]string{
+			fmt.Sprintf(CADDY_KEY, 0):                  id + ".example",
+			fmt.Sprintf(PORT_TO_CADDY_INDEX_KEY, 8888): "0",
+			"caddy_ingress_network":                    "caddy-overlay",
+		}
+		if withRefusal {
+			labels[fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, 0)] = "192.168.128.0/18"
+			labels[fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, 0)] = "@from_internal 403"
+		}
+		service := swarm.Service{ID: id}
+		service.Spec.Name = id
+		service.Spec.Labels = labels
+		return service
+	}
+	client := &fakeRefusalClient{
+		fakeNetworkInspector: fakeNetworkInspector{resource: internal},
+		services:             []swarm.Service{lab("old", false), lab("new", true), lab("busy", false)},
+		updated:              map[string]swarm.ServiceSpec{},
+		failOn:               "busy",
+	}
+
+	c.CaddyInternalNetwork = ""
+	reconcileInternalRefusal(client)
+	suite.Empty(client.updated)
+
+	c.CaddyInternalNetwork = "caddy-internal"
+	reconcileInternalRefusal(client)
+	suite.Len(client.updated, 1)
+	suite.Equal("@from_internal 403", client.updated["old"].Labels[fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, 0)])
+	suite.Equal("192.168.128.0/18", client.updated["old"].Labels[fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, 0)])
 }
 
 func (suite *ContainerTestSuite) TestRestoreUnpublishedHostnames() {
