@@ -18,12 +18,6 @@ func addCleaningCron(s *gocron.Scheduler, dockerClient *client.Client) {
 			findServiceToDeleteAndDoIt(dockerClient)
 			reapCompletedOneShotServices(dockerClient)
 		})
-	// Runs at start, then every minute: labs running before an upgrade, or started while the
-	// internal network could not be read, get the internal-network refusal without a restart.
-	_, _ = s.Every(1).Minute().Do(
-		func() {
-			reconcileInternalRefusal(dockerClient)
-		})
 }
 
 type scheduledServiceCleanerClient interface {
