@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## Unreleased
 ### Added
 - A "Cut internet access (exam)" checkbox in the course technical form, off by default, shown when `config.js` sets `no_internet_enabled: true` (a platform whose Go API has an internal overlay), and also for a course that already has it on, so it can be cleared. The form refuses what the back would refuse with a 400 that carries no reason: no HTTP port, a required port that is not HTTP, a port variable in the command. Needs back with `noInternet` and Go API with `CaddyInternalNetwork`
+### Changed
+- On the lab page, a port with no published port and no hostname (the SSH or TCP ports of a lab without internet) shows no connection guide instead of one pointing at port 0
+- The web access button's tooltip shows the address the button opens (the lab's hostname when it has one) instead of the IP and published port
+### Fixed
+- An administrator can save the edit form of a user who signed in through CAS, whose email is the bare CAS principal (for example `casteacher`): the form no longer requires an email address format there, so changing the role enables Save, and the stored username and email are sent back unchanged. The email stays required. Needs back with the matching fix
 
 ## 2.31.0
 ### Added
