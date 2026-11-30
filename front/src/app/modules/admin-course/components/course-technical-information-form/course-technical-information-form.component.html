@@ -132,6 +132,28 @@
     </mat-form-field>
   </div>
   <br>
+  <!-- Also shown for a course that already has it on, so it can be cleared where the flag is off. -->
+  <ng-container *ngIf="config.no_internet_enabled || courseTechnicalForm.get('noInternet')?.value">
+    <mat-checkbox formControlName="noInternet">
+      <span [matTooltip]="'admin.courses.edit.technical_info.no_internet.tooltip' | translate">
+        {{ 'admin.courses.edit.technical_info.no_internet.label' | translate }}
+      </span>
+    </mat-checkbox>
+    <p>
+      <mat-error *ngIf="courseTechnicalForm?.hasError('noInternetNoHttpPort')">
+        {{ 'admin.courses.edit.technical_info.no_internet.no_http_port_error' | translate }}
+      </mat-error>
+      <mat-error *ngIf="courseTechnicalForm?.hasError('noInternetRequiredPorts')">
+        {{ 'admin.courses.edit.technical_info.no_internet.required_ports_error' | translate: {
+          ports: courseTechnicalForm.getError('noInternetRequiredPorts').ports.join(', ')
+        } }}
+      </mat-error>
+      <mat-error *ngIf="courseTechnicalForm?.hasError('noInternetCommandPort')">
+        {{ 'admin.courses.edit.technical_info.no_internet.command_port_error' | translate }}
+      </mat-error>
+    </p>
+    <br>
+  </ng-container>
   <mat-expansion-panel>
     <mat-expansion-panel-header>
       <mat-panel-title>
