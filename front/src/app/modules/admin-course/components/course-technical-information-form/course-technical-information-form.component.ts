@@ -24,7 +24,7 @@ import {
 import { IComputeType } from '../../../compute-type/interfaces/compute-type';
 import { ISlurmCluster } from '../../../slurm-cluster/interfaces/slurm-cluster';
 import { DefaultCourseFormValuesService } from '../../services/default-course-form-values.service';
-import { IPort } from 'src/app/modules/ports-form/interfaces/port';
+import { ConnectionType, IPort } from 'src/app/modules/ports-form/interfaces/port';
 import { IClusterBasicInformaion } from 'src/app/modules/cluster/interfaces/cluster';
 
 @Component({
@@ -87,10 +87,11 @@ export class CourseTechnicalInformationFormComponent
       uid: null,
       // Same rule as the back: "uid" or "uid:gid", positive integers, or empty.
       runUid: [null, Validators.pattern(/^([1-9][0-9]*(:[1-9][0-9]*)?)?$/)],
+      noInternet: false,
 
       displayOptions: formBuilder.control({}),
     }, {
-      validators: [this.commandPortValidator]
+      validators: [this.commandPortValidator, this.noInternetPortValidator]
     });
   }
 
@@ -315,5 +316,37 @@ export class CourseTechnicalInformationFormComponent
     return invalidPorts.length > 0
       ? { unknownCommandPorts: { invalidPorts } }
       : null;
+  };
+
+  /**
+   * A lab without internet publishes no port: only HTTP ports, reached through the reverse proxy
+   * by hostname, still work. Same three refusals as the back, which answers them with a 400 that
+   * carries no reason: no HTTP port, a required port of another type, a port placeholder in the
+   * command.
+   */
+  noInternetPortValidator: ValidatorFn = (
+    control: AbstractControl
+  ): ValidationErrors | null => {
+    if (!control.get('noInternet')?.value) {
+      return null;
+    }
+    const command: string = control.get('command')?.value;
+    const ports: IPort[] = control.get('ports')?.value || [];
+    const errors: ValidationErrors = {};
+
+    if (typeof command === 'string'
+      && command.includes(CourseTechnicalInformationFormComponent.COMMAND_PORT_PREFIX)) {
+      errors['noInternetCommandPort'] = true;
+    }
+    if (!ports.some((port) => port.connectionType === ConnectionType.HTTP)) {
+      errors['noInternetNoHttpPort'] = true;
+    }
+    const unreachable = ports
+      .filter((port) => port.requiredToAccessContainer && port.connectionType !== ConnectionType.HTTP)
+      .map((port) => `${port.mapPort} (${port.connectionType})`);
+    if (unreachable.length > 0) {
+      errors['noInternetRequiredPorts'] = { ports: unreachable };
+    }
+    return Object.keys(errors).length > 0 ? errors : null;
   };
 }

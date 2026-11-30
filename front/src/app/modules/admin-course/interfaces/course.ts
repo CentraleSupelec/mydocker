@@ -37,6 +37,7 @@ export interface IAdminCourseBase {
   studentVolumePath: string | null;
   uid: string | null;
   runUid: string | null;
+  noInternet?: boolean;
 
   visible: boolean;
 

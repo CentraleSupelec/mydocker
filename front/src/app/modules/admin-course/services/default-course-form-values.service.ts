@@ -31,7 +31,8 @@ export class DefaultCourseFormValuesService {
       useStudentVolume: obj?.useStudentVolume ?? false,
       studentVolumePath: obj?.studentVolumePath ?? null,
       uid: obj?.uid ?? null,
-      runUid: obj?.runUid ?? null
+      runUid: obj?.runUid ?? null,
+      noInternet: obj?.noInternet ?? false
     };
   }
 }
