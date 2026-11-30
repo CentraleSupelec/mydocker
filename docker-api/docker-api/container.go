@@ -595,6 +595,9 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 		if err != nil {
 			return err
 		}
+		if err := requireRefusalComplete(); err != nil {
+			return err
+		}
 	}
 	if len(refuseFrom) == 0 {
 		refuseFrom = refusedSubnets(dockerClient)

@@ -954,6 +954,9 @@ func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
 		failOn:               "busy",
 	}
 
+	refusalComplete.Store(false)
+	defer refusalComplete.Store(false)
+
 	c.CaddyInternalNetwork = ""
 	reconcileInternalRefusal(client)
 	suite.Empty(client.updated)
@@ -963,6 +966,50 @@ func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
 	suite.Len(client.updated, 1)
 	suite.Equal("@from_internal 403", client.updated["old"].Labels[fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, 0)])
 	suite.Equal("192.168.128.0/18", client.updated["old"].Labels[fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, 0)])
+	// One update failed: exam labs stay refused.
+	suite.False(refusalComplete.Load())
+	suite.Error(requireRefusalComplete())
+
+	// The next pass succeeds: exam labs may start.
+	client.failOn = ""
+	reconcileInternalRefusal(client)
+	suite.True(refusalComplete.Load())
+	suite.NoError(requireRefusalComplete())
+
+	// A lab start that could not read the subnets closes it again until the next pass.
+	rememberSubnets("", nil)
+	refusedSubnets(fakeNetworkInspector{err: fmt.Errorf("daemon busy")})
+	suite.Error(requireRefusalComplete())
+
+	// The network cannot be read and nothing is cached: the pass does not report complete.
+	client.fakeNetworkInspector = fakeNetworkInspector{err: fmt.Errorf("no such network")}
+	reconcileInternalRefusal(client)
+	suite.False(refusalComplete.Load())
+}
+
+// A lab started without the refusal while a pass runs was not seen by it: the pass must not
+// report complete.
+func (suite *ContainerTestSuite) TestReconcileMissDuringPass() {
+	savedInternal := c.CaddyInternalNetwork
+	defer func() { c.CaddyInternalNetwork = savedInternal; rememberSubnets("", nil); refusalComplete.Store(false) }()
+	c.CaddyInternalNetwork = "caddy-internal"
+	internal := types.NetworkResource{Internal: true}
+	internal.IPAM.Config = []network.IPAMConfig{{Subnet: "192.168.128.0/18"}}
+	client := &missDuringListClient{fakeRefusalClient: fakeRefusalClient{
+		fakeNetworkInspector: fakeNetworkInspector{resource: internal},
+		updated:              map[string]swarm.ServiceSpec{},
+	}}
+	reconcileInternalRefusal(client)
+	suite.False(refusalComplete.Load())
+}
+
+type missDuringListClient struct {
+	fakeRefusalClient
+}
+
+func (f *missDuringListClient) ServiceList(ctx context.Context, options types.ServiceListOptions) ([]swarm.Service, error) {
+	refusalMisses.Add(1)
+	return nil, nil
 }
 
 func (suite *ContainerTestSuite) TestRestoreUnpublishedHostnames() {

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/filters"
@@ -19,6 +21,25 @@ import (
 // ask it for any lab's hostname, including a lab with internet, and drive that lab. Every lab site
 // the Go API creates therefore answers 403 to requests from the internal subnets; a browser never
 // comes from them (it reaches Caddy through the ingress ports).
+
+// refusalComplete is true once a reconcile pass gave the refusal to every lab site, and turns
+// false whenever a pass or a lab start leaves a site without it. noInternet labs start only while
+// it is true: an exam lab never starts while another lab could still be driven through Caddy.
+var refusalComplete atomic.Bool
+
+// refusalMisses counts lab starts that went without the refusal. A pass that saw it change while
+// running did not see that lab, so it does not report complete.
+var refusalMisses atomic.Int64
+
+// requireRefusalComplete refuses a noInternet lab while some lab site may lack the refusal: just
+// after the Go API starts, before its first pass, or after a failed pass. The next pass, within a
+// minute, reopens it.
+func requireRefusalComplete() error {
+	if !refusalComplete.Load() {
+		return errors.New("noInternet: the internal-network refusal is not yet on every lab, retry in a minute")
+	}
+	return nil
+}
 
 // internalSubnetCache keeps the last subnets read from the internal overlay. They cannot change
 // while Caddy is attached to the network, so a failed inspect falls back to them.
@@ -94,16 +115,28 @@ func refusedSubnets(inspector networkInspector) []string {
 	if c.CaddyInternalNetwork == "" {
 		return nil
 	}
+	subnets, err := lookupRefusedSubnets(inspector)
+	if err != nil {
+		// A lab site now lacks the refusal: no noInternet lab until a pass has added it.
+		refusalMisses.Add(1)
+		refusalComplete.Store(false)
+		log.Errorf("lab Caddy site starts without the internal-network refusal, the reconcile pass adds it later: %v", err)
+	}
+	return subnets
+}
+
+// lookupRefusedSubnets reads the subnets, falling back to the last ones read; it fails only when
+// none was ever read.
+func lookupRefusedSubnets(inspector networkInspector) ([]string, error) {
 	subnets, err := internalNetworkSubnets(inspector, c.CaddyInternalNetwork)
 	if err == nil {
-		return subnets
+		return subnets, nil
 	}
 	if cached := cachedSubnets(c.CaddyInternalNetwork); len(cached) > 0 {
 		log.Warnf("internal-network refusal uses the last subnets read: %v", err)
-		return cached
+		return cached, nil
 	}
-	log.Errorf("lab Caddy site starts without the internal-network refusal, the reconcile pass adds it later: %v", err)
-	return nil
+	return nil, err
 }
 
 var portToCaddyIndexLabel = regexp.MustCompile(`^port_[0-9]+_caddy_index$`)
@@ -156,17 +189,41 @@ func reconcileInternalRefusal(cli refusalReconcileClient) {
 	if c.CaddyInternalNetwork == "" {
 		return
 	}
-	refuseFrom := refusedSubnets(cli)
-	if len(refuseFrom) == 0 {
-		return
+	missesBefore := refusalMisses.Load()
+	incomplete := reconcileInternalRefusalPass(cli)
+	if incomplete == "" && refusalMisses.Load() != missesBefore {
+		incomplete = "a lab started without the refusal during the pass"
+	}
+	// Logged only when the reason changes, so a network that does not exist yet does not log
+	// every minute.
+	if incomplete != lastIncompleteReason {
+		if incomplete == "" {
+			log.Info("internal-network refusal on every lab: noInternet labs may start")
+		} else {
+			log.Warnf("internal-network refusal incomplete, noInternet labs refused until a pass completes: %s", incomplete)
+		}
+		lastIncompleteReason = incomplete
+	}
+	refusalComplete.Store(incomplete == "")
+}
+
+// lastIncompleteReason is only read and written by the reconcile job (gocron singleton mode).
+var lastIncompleteReason = "first pass not run"
+
+// reconcileInternalRefusalPass returns why some lab site may still lack the refusal, or "" when
+// every one has it.
+func reconcileInternalRefusalPass(cli refusalReconcileClient) string {
+	refuseFrom, err := lookupRefusedSubnets(cli)
+	if err != nil {
+		return err.Error()
 	}
 	filtersArgs := filters.NewArgs()
 	filtersArgs.Add("label", "caddy_ingress_network")
 	services, err := cli.ServiceList(context.TODO(), types.ServiceListOptions{Filters: filtersArgs})
 	if err != nil {
-		log.Warnf("internal-network refusal: cannot list lab services, next pass retries: %v", err)
-		return
+		return fmt.Sprintf("cannot list lab services: %v", err)
 	}
+	incomplete := ""
 	for _, service := range services {
 		spec := service.Spec
 		if spec.Labels == nil || !applyRefusalLabels(spec.Labels, refuseFrom) {
@@ -174,8 +231,10 @@ func reconcileInternalRefusal(cli refusalReconcileClient) {
 		}
 		if _, err := cli.ServiceUpdate(context.TODO(), service.ID, service.Meta.Version, spec, types.ServiceUpdateOptions{}); err != nil {
 			log.Warnf("internal-network refusal not added to %s, next pass retries: %v", spec.Name, err)
+			incomplete = "an update failed"
 			continue
 		}
 		log.Infof("internal-network refusal added to %s", spec.Name)
 	}
+	return incomplete
 }
