@@ -989,6 +989,7 @@ func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
 	suite.NoError(requireRefusalComplete())
 
 	// The network cannot be read and nothing is cached: the pass does not report complete.
+	rememberSubnets("", nil)
 	client.fakeNetworkInspector = fakeNetworkInspector{err: fmt.Errorf("no such network")}
 	reconcileInternalRefusal(client)
 	suite.False(refusalComplete.Load())
