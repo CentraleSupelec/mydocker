@@ -976,10 +976,17 @@ func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
 	suite.True(refusalComplete.Load())
 	suite.NoError(requireRefusalComplete())
 
-	// A lab start that could not read the subnets closes it again until the next pass.
-	rememberSubnets("", nil)
-	refusedSubnets(fakeNetworkInspector{err: fmt.Errorf("daemon busy")})
+	// A lab start without the refusal closes it; a pass while that start is pending does not
+	// reopen it, nor does its end; the first pass after its service exists does.
+	end := beginUnprotectedStart()
 	suite.Error(requireRefusalComplete())
+	reconcileInternalRefusal(client)
+	suite.False(refusalComplete.Load())
+	suite.Error(requireRefusalComplete())
+	end()
+	suite.Error(requireRefusalComplete())
+	reconcileInternalRefusal(client)
+	suite.NoError(requireRefusalComplete())
 
 	// The network cannot be read and nothing is cached: the pass does not report complete.
 	client.fakeNetworkInspector = fakeNetworkInspector{err: fmt.Errorf("no such network")}
@@ -987,8 +994,8 @@ func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
 	suite.False(refusalComplete.Load())
 }
 
-// A lab started without the refusal while a pass runs was not seen by it: the pass must not
-// report complete.
+// A lab whose unprotected start begins and ends (service created) while a pass runs may not be in
+// the pass's service list: the pass must not report complete.
 func (suite *ContainerTestSuite) TestReconcileMissDuringPass() {
 	savedInternal := c.CaddyInternalNetwork
 	defer func() { c.CaddyInternalNetwork = savedInternal; rememberSubnets("", nil); refusalComplete.Store(false) }()
@@ -1008,7 +1015,8 @@ type missDuringListClient struct {
 }
 
 func (f *missDuringListClient) ServiceList(ctx context.Context, options types.ServiceListOptions) ([]swarm.Service, error) {
-	refusalMisses.Add(1)
+	end := beginUnprotectedStart()
+	end()
 	return nil, nil
 }
 

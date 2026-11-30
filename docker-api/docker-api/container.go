@@ -602,6 +602,11 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 	if len(refuseFrom) == 0 {
 		refuseFrom = refusedSubnets(dockerClient)
 	}
+	if c.CaddyInternalNetwork != "" && len(refuseFrom) == 0 {
+		// This lab's site goes without the refusal: keep noInternet labs out until a pass that
+		// started after its service exists has added it.
+		defer beginUnprotectedStart()()
+	}
 
 	if request.Options != nil && request.Options.Command != "" {
 		command := request.Options.Command

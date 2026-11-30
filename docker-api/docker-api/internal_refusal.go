@@ -27,15 +27,41 @@ import (
 // it is true: an exam lab never starts while another lab could still be driven through Caddy.
 var refusalComplete atomic.Bool
 
-// refusalMisses counts lab starts that went without the refusal. A pass that saw it change while
-// running did not see that lab, so it does not report complete.
+// refusalMisses counts lab starts without the refusal, once when the start begins and once when its
+// service exists (or the start failed). A pass that saw it change while running may have listed
+// services before such a lab existed, so it does not report complete.
 var refusalMisses atomic.Int64
 
+// refusalPending counts lab starts without the refusal whose service may not exist yet. The gate
+// stays closed while any is pending: no pass can have seen that lab.
+var refusalPending atomic.Int64
+
+// refusalGateMu orders a pass's final check and its write of refusalComplete against the end of
+// an unprotected start, so a pass cannot reopen the gate after missing a lab created meanwhile.
+var refusalGateMu sync.Mutex
+
+// beginUnprotectedStart is called by a lab start that has no subnets to refuse; the start must
+// call the returned function once its service exists or the start has failed.
+func beginUnprotectedStart() func() {
+	refusalPending.Add(1)
+	refusalGateMu.Lock()
+	refusalMisses.Add(1)
+	refusalComplete.Store(false)
+	refusalGateMu.Unlock()
+	return func() {
+		refusalGateMu.Lock()
+		refusalMisses.Add(1)
+		refusalComplete.Store(false)
+		refusalGateMu.Unlock()
+		refusalPending.Add(-1)
+	}
+}
+
 // requireRefusalComplete refuses a noInternet lab while some lab site may lack the refusal: just
-// after the Go API starts, before its first pass, or after a failed pass. The next pass, within a
-// minute, reopens it.
+// after the Go API starts, before its first pass, after a failed pass, or while a lab without the
+// refusal is being created. The next complete pass, within a minute, reopens it.
 func requireRefusalComplete() error {
-	if !refusalComplete.Load() {
+	if !refusalComplete.Load() || refusalPending.Load() > 0 {
 		return errors.New("noInternet: the internal-network refusal is not yet on every lab, retry in a minute")
 	}
 	return nil
@@ -117,9 +143,6 @@ func refusedSubnets(inspector networkInspector) []string {
 	}
 	subnets, err := lookupRefusedSubnets(inspector)
 	if err != nil {
-		// A lab site now lacks the refusal: no noInternet lab until a pass has added it.
-		refusalMisses.Add(1)
-		refusalComplete.Store(false)
 		log.Errorf("lab Caddy site starts without the internal-network refusal, the reconcile pass adds it later: %v", err)
 	}
 	return subnets
@@ -191,7 +214,9 @@ func reconcileInternalRefusal(cli refusalReconcileClient) {
 	}
 	missesBefore := refusalMisses.Load()
 	incomplete := reconcileInternalRefusalPass(cli)
-	if incomplete == "" && refusalMisses.Load() != missesBefore {
+	refusalGateMu.Lock()
+	defer refusalGateMu.Unlock()
+	if incomplete == "" && (refusalMisses.Load() != missesBefore || refusalPending.Load() > 0) {
 		incomplete = "a lab started without the refusal during the pass"
 	}
 	// Logged only when the reason changes, so a network that does not exist yet does not log
