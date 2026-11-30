@@ -379,6 +379,13 @@ describe('CourseTechnicalInformationFormComponent no internet', () => {
     expect(checkbox(await render(false))).toBeNull();
   });
 
+  it('still shows it elsewhere for a course that has it on, so it can be cleared', async () => {
+    const fixture = await render(false);
+    fixture.componentInstance.courseTechnicalForm.get('noInternet')?.setValue(true);
+    fixture.detectChanges();
+    expect(checkbox(fixture)).toBeTruthy();
+  });
+
   it('defaults to off', async () => {
     const fixture = await render(true);
     expect(fixture.componentInstance.courseTechnicalForm.get('noInternet')?.value).toBeFalse();

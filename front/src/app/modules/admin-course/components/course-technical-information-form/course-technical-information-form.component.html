@@ -132,7 +132,8 @@
     </mat-form-field>
   </div>
   <br>
-  <ng-container *ngIf="config.no_internet_enabled">
+  <!-- Also shown for a course that already has it on, so it can be cleared where the flag is off. -->
+  <ng-container *ngIf="config.no_internet_enabled || courseTechnicalForm.get('noInternet')?.value">
     <mat-checkbox formControlName="noInternet">
       <span [matTooltip]="'admin.courses.edit.technical_info.no_internet.tooltip' | translate">
         {{ 'admin.courses.edit.technical_info.no_internet.label' | translate }}
