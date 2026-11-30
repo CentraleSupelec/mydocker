@@ -48,7 +48,6 @@ public class RequestContainerService {
     private final ContainerStatusConfigureService containerStatusConfigureService;
     private final ContainerStorage containerStorage;
     private final InitAutoscalingService initAutoscalingService;
-    private final ShutdownContainerService shutdownContainerService;
 
     @PostConstruct
     public void init() {
@@ -75,8 +74,7 @@ public class RequestContainerService {
                 containerStatusConfigureService,
                 containerStorage,
                 cluster,
-                initAutoscalingService,
-                shutdownContainerService
+                initAutoscalingService
         );
         
         containerServiceGrpc.containerServiceStub asyncStub = 

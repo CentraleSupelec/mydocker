@@ -59,7 +59,6 @@ public class AdminCourseMapper {
                 )
                 .setDescription(course.getDescription())
                 .setAllowStudentToSubmit(course.isAllowStudentToSubmit())
-                .setNoInternet(course.isNoInternet())
                 .setStatus(course.getStatus())
                 .setShutdownAfterMinutes(course.getShutdownAfterMinutes())
                 .setWarnShutdownMinutes(course.getWarnShutdownMinutes())

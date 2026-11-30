@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import fr.centralesupelec.thuv.dtos.AdminUpdateCourseDto;
 import fr.centralesupelec.thuv.model.ComputeType;
-import fr.centralesupelec.thuv.model.ConnectionType;
 import fr.centralesupelec.thuv.model.Course;
 import fr.centralesupelec.thuv.model.SlurmCluster;
 import fr.centralesupelec.thuv.repository.ComputeTypeRepository;
@@ -139,10 +138,6 @@ public class UpdateCourseMapper {
                 .setRunUid(StringUtils.isEmpty(dto.getRunUid()) ? null : dto.getRunUid())
                 .setStudentVolumePath(dto.getStudentVolumePath())
         ;
-        if (dto.getNoInternet() != null) {
-            course.setNoInternet(dto.getNoInternet());
-        }
-        validateNoInternetPorts(course);
 
         try {
             course.setDisplayOptions(
@@ -170,46 +165,6 @@ public class UpdateCourseMapper {
      */
     private boolean isWithinPortRange(String port) {
         return port.length() <= MAX_PORT_DIGITS && Integer.parseInt(port) <= MAX_PORT;
-    }
-
-    /**
-     * A lab without internet publishes no port, so only HTTP ports, reached through the reverse
-     * proxy by hostname, still work. Refused: no HTTP port at all (nothing reachable), a required
-     * port of another type (the lab would never be reported ready), and a port placeholder in the
-     * command (it would be replaced by 0, since no port is published).
-     */
-    private void validateNoInternetPorts(Course course) {
-        if (!course.isNoInternet()) {
-            return;
-        }
-        if (course.getCommand() != null && course.getCommand().contains(COMMAND_PORT_PREFIX)) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "A course without internet publishes no port, so its command cannot use a port placeholder"
-            );
-        }
-        if (course.getPorts() == null
-                || course.getPorts().stream().noneMatch(port -> port.getConnectionType() == ConnectionType.HTTP)) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "A course without internet needs at least one HTTP port"
-            );
-        }
-        List<String> unreachable = course.getPorts().stream()
-                .filter(port -> Boolean.TRUE.equals(port.getRequiredToAccessContainer()))
-                .filter(port -> port.getConnectionType() != ConnectionType.HTTP)
-                .map(port -> String.format("%s (%s)", port.getMapPort(), port.getConnectionType()))
-                .sorted()
-                .collect(Collectors.toList());
-        if (!unreachable.isEmpty()) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    String.format(
-                            "A course without internet can only require HTTP ports; required ports %s would be unreachable",
-                            String.join(", ", unreachable)
-                    )
-            );
-        }
     }
 
     private void validateCommandPorts(AdminUpdateCourseDto dto) {

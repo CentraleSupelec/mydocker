@@ -59,7 +59,6 @@ public class ContainerRequestCreatorService {
                 .setForceRecreate(forceRecreate)
                 .setSaveStudentWork(course.isSaveStudentWork())
                 .setCommand(course.getCommand())
-                .setNoInternet(course.isNoInternet())
         ;
         if (slurmApiContainerParams != null) {
             builder.setSlurmApiContainerParams(slurmApiContainerParams);
