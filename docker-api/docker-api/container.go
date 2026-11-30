@@ -598,6 +598,10 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 		if err := requireRefusalComplete(); err != nil {
 			return err
 		}
+		// Same rule as the back: no port is published, so a port variable would become 0.
+		if strings.Contains(request.GetOptions().GetCommand(), "{{PORT[") {
+			return errors.New("noInternet: the command cannot use a port variable, no port is published")
+		}
 	}
 	if len(refuseFrom) == 0 {
 		refuseFrom = refusedSubnets(dockerClient)

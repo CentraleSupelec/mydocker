@@ -13,6 +13,7 @@ import (
 	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/swarm"
+	"github.com/docker/docker/errdefs"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
@@ -770,6 +771,12 @@ func (suite *ContainerTestSuite) TestStudentNetworking() {
 type fakeNetworkInspector struct {
 	resource types.NetworkResource
 	err      error
+	// labs returned by ServiceList, for the subnets read back from running labs' labels
+	labs []swarm.Service
+}
+
+func (f fakeNetworkInspector) ServiceList(ctx context.Context, options types.ServiceListOptions) ([]swarm.Service, error) {
+	return f.labs, nil
 }
 
 func (f fakeNetworkInspector) NetworkInspect(ctx context.Context, networkID string, options types.NetworkInspectOptions) (types.NetworkResource, error) {
@@ -911,17 +918,36 @@ type fakeRefusalClient struct {
 	services []swarm.Service
 	updated  map[string]swarm.ServiceSpec
 	failOn   string
+	goneOn   string
 }
 
+// Like Docker: a list returns copies, an update persists, a failed update changes nothing.
 func (f *fakeRefusalClient) ServiceList(ctx context.Context, options types.ServiceListOptions) ([]swarm.Service, error) {
-	return f.services, nil
+	copies := make([]swarm.Service, 0, len(f.services))
+	for _, service := range f.services {
+		labels := map[string]string{}
+		for key, value := range service.Spec.Labels {
+			labels[key] = value
+		}
+		service.Spec.Labels = labels
+		copies = append(copies, service)
+	}
+	return copies, nil
 }
 
 func (f *fakeRefusalClient) ServiceUpdate(ctx context.Context, serviceID string, version swarm.Version, service swarm.ServiceSpec, options types.ServiceUpdateOptions) (types.ServiceUpdateResponse, error) {
 	if serviceID == f.failOn {
 		return types.ServiceUpdateResponse{}, fmt.Errorf("update out of sequence")
 	}
+	if serviceID == f.goneOn {
+		return types.ServiceUpdateResponse{}, errdefs.NotFound(fmt.Errorf("service %s not found", serviceID))
+	}
 	f.updated[serviceID] = service
+	for i := range f.services {
+		if f.services[i].ID == serviceID {
+			f.services[i].Spec = service
+		}
+	}
 	return types.ServiceUpdateResponse{}, nil
 }
 
@@ -949,9 +975,10 @@ func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
 	}
 	client := &fakeRefusalClient{
 		fakeNetworkInspector: fakeNetworkInspector{resource: internal},
-		services:             []swarm.Service{lab("old", false), lab("new", true), lab("busy", false)},
+		services:             []swarm.Service{lab("old", false), lab("new", true), lab("busy", false), lab("gone", false)},
 		updated:              map[string]swarm.ServiceSpec{},
 		failOn:               "busy",
+		goneOn:               "gone",
 	}
 
 	refusalComplete.Store(false)
@@ -966,12 +993,19 @@ func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
 	suite.Len(client.updated, 1)
 	suite.Equal("@from_internal 403", client.updated["old"].Labels[fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, 0)])
 	suite.Equal("192.168.128.0/18", client.updated["old"].Labels[fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, 0)])
-	// One update failed: exam labs stay refused.
+	// One update failed (the removed lab does not count): exam labs stay refused.
 	suite.False(refusalComplete.Load())
 	suite.Error(requireRefusalComplete())
 
-	// The next pass succeeds: exam labs may start.
+	// The next pass adds the missing labels, but Caddy has not reloaded yet: still refused.
 	client.failOn = ""
+	client.goneOn = ""
+	client.services = client.services[:3]
+	reconcileInternalRefusal(client)
+	suite.Contains(client.updated, "busy")
+	suite.False(refusalComplete.Load())
+
+	// A pass with nothing left to add opens the gate.
 	reconcileInternalRefusal(client)
 	suite.True(refusalComplete.Load())
 	suite.NoError(requireRefusalComplete())
@@ -988,11 +1022,35 @@ func (suite *ContainerTestSuite) TestReconcileInternalRefusal() {
 	reconcileInternalRefusal(client)
 	suite.NoError(requireRefusalComplete())
 
-	// The network cannot be read and nothing is cached: the pass does not report complete.
+	// After a Go API restart (empty cache) with the network unreadable, the subnets come back
+	// from the running labs' refusal labels.
 	rememberSubnets("", nil)
-	client.fakeNetworkInspector = fakeNetworkInspector{err: fmt.Errorf("no such network")}
+	client.fakeNetworkInspector = fakeNetworkInspector{err: fmt.Errorf("daemon busy")}
+	reconcileInternalRefusal(client)
+	suite.True(refusalComplete.Load())
+	suite.Equal([]string{"192.168.128.0/18"}, cachedSubnets("caddy-internal"))
+
+	// Unreadable network, nothing cached and no lab carrying the labels: not complete.
+	rememberSubnets("", nil)
+	client.services = nil
 	reconcileInternalRefusal(client)
 	suite.False(refusalComplete.Load())
+}
+
+// A lab start after a Go API restart with the network unreadable reads the subnets back from a
+// running lab's labels instead of starting without the refusal.
+func (suite *ContainerTestSuite) TestRefusedSubnetsFromLabLabels() {
+	savedInternal := c.CaddyInternalNetwork
+	defer func() { c.CaddyInternalNetwork = savedInternal; rememberSubnets("", nil) }()
+	c.CaddyInternalNetwork = "caddy-internal"
+	rememberSubnets("", nil)
+	running := swarm.Service{}
+	running.Spec.Labels = map[string]string{
+		"caddy_ingress_network":                         "caddy-overlay",
+		fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, 0): "192.168.128.0/18 fd00::/64",
+	}
+	inspector := fakeNetworkInspector{err: fmt.Errorf("daemon busy"), labs: []swarm.Service{running}}
+	suite.Equal([]string{"192.168.128.0/18", "fd00::/64"}, refusedSubnets(inspector))
 }
 
 // A lab whose unprotected start begins and ends (service created) while a pass runs may not be in

@@ -14,6 +14,7 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/swarm"
+	"github.com/docker/docker/errdefs"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -137,27 +138,60 @@ func internalNetworkSubnets(inspector networkInspector, network string) ([]strin
 // CaddyInternalNetwork is unset. When the inspect fails it falls back to the last subnets read;
 // with none, the lab starts without the rule (the feature never blocks an ordinary lab) and the
 // reconcile pass adds it once the network can be read.
-func refusedSubnets(inspector networkInspector) []string {
+func refusedSubnets(cli refusalLookupClient) []string {
 	if c.CaddyInternalNetwork == "" {
 		return nil
 	}
-	subnets, err := lookupRefusedSubnets(inspector)
+	subnets, err := lookupRefusedSubnets(cli)
 	if err != nil {
 		log.Errorf("lab Caddy site starts without the internal-network refusal, the reconcile pass adds it later: %v", err)
 	}
 	return subnets
 }
 
-// lookupRefusedSubnets reads the subnets, falling back to the last ones read; it fails only when
-// none was ever read.
-func lookupRefusedSubnets(inspector networkInspector) ([]string, error) {
-	subnets, err := internalNetworkSubnets(inspector, c.CaddyInternalNetwork)
+type refusalLookupClient interface {
+	networkInspector
+	ServiceList(ctx context.Context, options types.ServiceListOptions) ([]swarm.Service, error)
+}
+
+var refusalMatcherLabel = regexp.MustCompile(`^caddy_[0-9]+\.@from_internal\.remote_ip$`)
+
+// subnetsFromLabLabels reads the subnets back from the refusal labels of running labs. They
+// survive a Go API restart, which empties the cache.
+func subnetsFromLabLabels(cli refusalLookupClient) []string {
+	filtersArgs := filters.NewArgs()
+	filtersArgs.Add("label", "caddy_ingress_network")
+	services, err := cli.ServiceList(context.TODO(), types.ServiceListOptions{Filters: filtersArgs})
+	if err != nil {
+		return nil
+	}
+	for _, service := range services {
+		for key, value := range service.Spec.Labels {
+			if refusalMatcherLabel.MatchString(key) {
+				if subnets := strings.Fields(value); len(subnets) > 0 {
+					return subnets
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// lookupRefusedSubnets reads the subnets, falling back to the last ones read, then to those on
+// running labs' refusal labels; it fails only when none of these gives any.
+func lookupRefusedSubnets(cli refusalLookupClient) ([]string, error) {
+	subnets, err := internalNetworkSubnets(cli, c.CaddyInternalNetwork)
 	if err == nil {
 		return subnets, nil
 	}
 	if cached := cachedSubnets(c.CaddyInternalNetwork); len(cached) > 0 {
 		log.Warnf("internal-network refusal uses the last subnets read: %v", err)
 		return cached, nil
+	}
+	if fromLabels := subnetsFromLabLabels(cli); len(fromLabels) > 0 {
+		log.Warnf("internal-network refusal uses the subnets on running labs: %v", err)
+		rememberSubnets(c.CaddyInternalNetwork, fromLabels)
+		return fromLabels, nil
 	}
 	return nil, err
 }
@@ -199,8 +233,7 @@ func applyRefusalLabels(labels map[string]string, refuseFrom []string) bool {
 }
 
 type refusalReconcileClient interface {
-	networkInspector
-	ServiceList(ctx context.Context, options types.ServiceListOptions) ([]swarm.Service, error)
+	refusalLookupClient
 	ServiceUpdate(ctx context.Context, serviceID string, version swarm.Version, service swarm.ServiceSpec, options types.ServiceUpdateOptions) (types.ServiceUpdateResponse, error)
 }
 
@@ -248,18 +281,32 @@ func reconcileInternalRefusalPass(cli refusalReconcileClient) string {
 	if err != nil {
 		return fmt.Sprintf("cannot list lab services: %v", err)
 	}
-	incomplete := ""
+	failed := []string{}
+	added := 0
 	for _, service := range services {
 		spec := service.Spec
 		if spec.Labels == nil || !applyRefusalLabels(spec.Labels, refuseFrom) {
 			continue
 		}
 		if _, err := cli.ServiceUpdate(context.TODO(), service.ID, service.Meta.Version, spec, types.ServiceUpdateOptions{}); err != nil {
-			log.Warnf("internal-network refusal not added to %s, next pass retries: %v", spec.Name, err)
-			incomplete = "an update failed"
+			if errdefs.IsNotFound(err) {
+				// Removed since the list: no site left to protect.
+				continue
+			}
+			log.Errorf("internal-network refusal not added to %s, noInternet labs refused until a pass adds it: %v", spec.Name, err)
+			failed = append(failed, spec.Name)
 			continue
 		}
 		log.Infof("internal-network refusal added to %s", spec.Name)
+		added++
 	}
-	return incomplete
+	if len(failed) > 0 {
+		return fmt.Sprintf("refusal not added to %s", strings.Join(failed, ", "))
+	}
+	if added > 0 {
+		// Docker has the labels, but Caddy applies them only once its controller has reloaded
+		// (seconds). The next pass, a minute later, finds nothing to add and opens the gate.
+		return fmt.Sprintf("refusal just added to %d lab(s), waiting for Caddy to reload", added)
+	}
+	return ""
 }
