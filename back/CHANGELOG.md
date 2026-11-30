@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+### Added
+- A course can cut its labs' internet access (exams) through `noInternet`, stored in the new column `courses.no_internet` (not null, default false, changeset 54) and sent to the Go API as `ContainerRequestOptions.noInternet` (field 19). A null value on update keeps the stored one, so a front that does not send the field cannot turn internet back on. Saving such a course answers 400 when it has no HTTP port, requires a port that is not HTTP, or uses a port variable in its command. When a lab of such a course comes back with a published port (an older Go API), the back records a failed start without address, port or credentials and shuts the lab down. Needs the Go API with field 19 deployed first: an older Go API ignores the field
+
 ## 2.37.0
 ### Added
 - `GET /internal/autoscaling/{clusterName}/compute-types` serves a cluster's autoscaled types to its Go API, which pulls them at startup from Go API 2.22 on. The body is `{"owners": {...}}`, built by the same code as the `initAutoscaling` push. It answers 403 without a body unless the `X-Autoscaling-Token` header equals the new property `autoscaling_pull_token` (unset: always 403), and 404 for an unknown cluster

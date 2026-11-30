@@ -55,6 +55,9 @@ public class AdminCourseBaseDto {
     private String studentVolumePath;
     @NotNull
     private Boolean allowStudentToSubmit = false;
+    // No route to the internet for the course labs. Null on update keeps the stored value, so a
+    // front that does not send the field cannot turn internet back on.
+    private Boolean noInternet;
 
     @NotNull
     private Boolean visible = false;

@@ -70,6 +70,11 @@ public class Course {
     @Column(nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
     private boolean allowStudentToSubmit = false;
 
+    // Labs of this course get no route to the internet: internal overlay only, no published port.
+    @NotNull
+    @Column(nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
+    private boolean noInternet = false;
+
     @NotNull
     @Column(nullable = false, columnDefinition = "BOOLEAN DEFAULT FALSE")
     private Boolean useStudentVolume = false;

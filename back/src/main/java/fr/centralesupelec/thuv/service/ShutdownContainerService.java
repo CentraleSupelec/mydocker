@@ -120,6 +120,19 @@ public class ShutdownContainerService {
 
     public void shutdownContainer(String userId, String courseId) {
         activityLogger.log(LogAction.ENVIRONMENT_SHUTDOWN, LogModelName.COURSE, courseId);
+        sendShutdown(userId, courseId);
+    }
+
+    /**
+     * Shutdown started by the back itself, off any HTTP request (gRPC callback thread), where no
+     * security context exists: the log line is written under the lab's own user.
+     */
+    public void shutdownContainerWithoutRequest(String userId, String courseId) {
+        activityLogger.log(LogAction.ENVIRONMENT_SHUTDOWN, LogModelName.COURSE, courseId, userId);
+        sendShutdown(userId, courseId);
+    }
+
+    private void sendShutdown(String userId, String courseId) {
         shutdownStatusStorage.addContainer(userId, courseId);
         ShutdownContainerRequest request = ShutdownContainerRequest.newBuilder()
                 .setCourseID(courseId)
