@@ -32,6 +32,9 @@ const (
 	CADDY_REVERSE_PROXY_VALUE                                 = "{{ upstreams %s }}"
 	CADDY_REVERSE_PROXY_STREAM_CLOSE_DELAY_KEY                = "caddy_%d.reverse_proxy.stream_close_delay"
 	PORT_TO_CADDY_INDEX_KEY                                   = "port_%d_caddy_index"
+	CADDY_FROM_INTERNAL_MATCHER_KEY                           = "caddy_%d.@from_internal.remote_ip"
+	CADDY_FROM_INTERNAL_RESPOND_KEY                           = "caddy_%d.respond"
+	CADDY_FROM_INTERNAL_RESPOND_VALUE                         = "@from_internal 403"
 	MYDOCKER_USERNAME                                         = "MYDOCKER_USERNAME"
 	MYDOCKER_PASSWORD                                         = "MYDOCKER_PASSWORD"
 	SLURM_API_KEY                                             = "SLURM_API_KEY"
@@ -527,14 +530,53 @@ func requireInternalNetwork(inspector networkInspector, network string) error {
 	return nil
 }
 
+// internalNetworkSubnets returns the subnets of the internal overlay. Caddy sits on that overlay,
+// so code in a noInternet lab can reach Caddy and ask it for any lab's hostname, including a lab
+// with internet. Every lab's site refuses requests from these subnets; a browser never comes from
+// them.
+func internalNetworkSubnets(inspector networkInspector, network string) ([]string, error) {
+	resource, err := inspector.NetworkInspect(context.TODO(), network, types.NetworkInspectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("cannot inspect network %s: %w", network, err)
+	}
+	var subnets []string
+	for _, ipam := range resource.IPAM.Config {
+		if ipam.Subnet != "" {
+			subnets = append(subnets, ipam.Subnet)
+		}
+	}
+	if len(subnets) == 0 {
+		return nil, fmt.Errorf("network %s has no subnet", network)
+	}
+	return subnets, nil
+}
+
+// refusedSubnets returns the subnets every lab's Caddy site must refuse: none while
+// CaddyInternalNetwork is unset. A lookup failure is logged and the lab starts without the rule,
+// so the no-internet feature never blocks an ordinary lab; a noInternet lab was already refused by
+// requireInternalNetwork when the network cannot be inspected.
+func refusedSubnets(inspector networkInspector) []string {
+	if c.CaddyInternalNetwork == "" {
+		return nil
+	}
+	subnets, err := internalNetworkSubnets(inspector, c.CaddyInternalNetwork)
+	if err != nil {
+		log.Errorf("lab Caddy site starts without the internal-network refusal: %v", err)
+		return nil
+	}
+	return subnets
+}
+
 // studentServiceEndpoint adds the Caddy labels of the HTTP ports and returns the network
 // attachments and the endpoint of a student service: the one network studentNetworking chose,
 // which is also the Caddy ingress network, and its published ports (none for noInternet).
+// With refuseFrom set, each site answers 403 to a request from those subnets.
 func studentServiceEndpoint(
 	labels map[string]string,
 	responsePorts []*pb.ResponsePort,
 	network string,
 	ports []swarm.PortConfig,
+	refuseFrom []string,
 ) ([]swarm.NetworkAttachmentConfig, *swarm.EndpointSpec) {
 	caddyIndex := 0
 	for _, port := range responsePorts {
@@ -548,6 +590,10 @@ func studentServiceEndpoint(
 				labels[fmt.Sprintf(CADDY_KEY+".tls", caddyIndex)] = "internal"
 			} else {
 				labels[fmt.Sprintf(CADDY_KEY+".tls", caddyIndex)] = fmt.Sprintf("%s %s", c.CaddyTlsCertificatePath, c.CaddyTlsKeyPath)
+			}
+			if len(refuseFrom) > 0 {
+				labels[fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, caddyIndex)] = strings.Join(refuseFrom, " ")
+				labels[fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, caddyIndex)] = CADDY_FROM_INTERNAL_RESPOND_VALUE
 			}
 			caddyIndex += 1
 		}
@@ -700,7 +746,7 @@ func create(name string, response *pb.ContainerResponse, dockerClient *client.Cl
 		}
 	}
 
-	networks, endpoint := studentServiceEndpoint(labels, response.Ports, network, ports)
+	networks, endpoint := studentServiceEndpoint(labels, response.Ports, network, ports, refusedSubnets(dockerClient))
 
 	var resources []swarm.GenericResource
 	for key, value := range request.GetOptions().GetGenericResources() {

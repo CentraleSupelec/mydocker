@@ -11,6 +11,7 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/swarm"
 	log "github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/mock"
@@ -796,7 +797,7 @@ func (suite *ContainerTestSuite) TestStudentServiceEndpointNoInternet() {
 	network, ports, err := studentNetworking(&pb.ContainerRequestOptions{NoInternet: true}, responsePorts)
 	suite.Require().NoError(err)
 	labels := map[string]string{}
-	networks, endpoint := studentServiceEndpoint(labels, responsePorts, network, ports)
+	networks, endpoint := studentServiceEndpoint(labels, responsePorts, network, ports, nil)
 
 	suite.Equal([]swarm.NetworkAttachmentConfig{{Target: "caddy-internal"}}, networks)
 	suite.Empty(endpoint.Ports)
@@ -814,11 +815,60 @@ func (suite *ContainerTestSuite) TestStudentServiceEndpointWithInternet() {
 	network, ports, err := studentNetworking(nil, responsePorts)
 	suite.Require().NoError(err)
 	labels := map[string]string{}
-	networks, endpoint := studentServiceEndpoint(labels, responsePorts, network, ports)
+	networks, endpoint := studentServiceEndpoint(labels, responsePorts, network, ports, nil)
 
 	suite.Equal([]swarm.NetworkAttachmentConfig{{Target: "caddy-overlay"}}, networks)
 	suite.Equal([]swarm.PortConfig{{TargetPort: 8888, PublishedPort: 10101, Protocol: swarm.PortConfigProtocolTCP}}, endpoint.Ports)
 	suite.Equal("caddy-overlay", labels["caddy_ingress_network"])
+	suite.NotContains(labels, fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, 0))
+	suite.NotContains(labels, fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, 0))
+}
+
+// Every HTTP site, of a lab with or without internet, refuses requests from the internal overlay:
+// code in a noInternet lab must not use Caddy to reach another lab.
+func (suite *ContainerTestSuite) TestStudentServiceEndpointRefusesInternalSubnets() {
+	responsePorts := []*pb.ResponsePort{
+		{PortToMap: 8888, MapTo: 10101, ConnexionType: "HTTP", Hostname: "lab.example"},
+		{PortToMap: 22, MapTo: 10102, ConnexionType: "SSH"},
+		{PortToMap: 6080, MapTo: 10103, ConnexionType: "HTTP", Hostname: "vnc.example"},
+	}
+	labels := map[string]string{}
+	studentServiceEndpoint(labels, responsePorts, "caddy-overlay", nil, []string{"192.168.128.0/18", "fd00::/64"})
+
+	for index := 0; index < 2; index++ {
+		suite.Equal("192.168.128.0/18 fd00::/64", labels[fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, index)])
+		suite.Equal("@from_internal 403", labels[fmt.Sprintf(CADDY_FROM_INTERNAL_RESPOND_KEY, index)])
+	}
+	suite.NotContains(labels, fmt.Sprintf(CADDY_FROM_INTERNAL_MATCHER_KEY, 2))
+}
+
+func (suite *ContainerTestSuite) TestInternalNetworkSubnets() {
+	withSubnets := types.NetworkResource{Internal: true}
+	withSubnets.IPAM.Config = []network.IPAMConfig{{Subnet: "192.168.128.0/18"}, {Subnet: ""}}
+	subnets, err := internalNetworkSubnets(fakeNetworkInspector{resource: withSubnets}, "caddy-internal")
+	suite.Require().NoError(err)
+	suite.Equal([]string{"192.168.128.0/18"}, subnets)
+
+	_, err = internalNetworkSubnets(fakeNetworkInspector{resource: types.NetworkResource{Internal: true}}, "caddy-internal")
+	suite.Error(err)
+	_, err = internalNetworkSubnets(fakeNetworkInspector{err: fmt.Errorf("no such network")}, "missing")
+	suite.Error(err)
+}
+
+// No internal network configured (CS): no refusal, no Docker call. A lookup failure never blocks
+// an ordinary lab: it starts without the refusal.
+func (suite *ContainerTestSuite) TestRefusedSubnets() {
+	savedInternal := c.CaddyInternalNetwork
+	defer func() { c.CaddyInternalNetwork = savedInternal }()
+
+	c.CaddyInternalNetwork = ""
+	suite.Nil(refusedSubnets(fakeNetworkInspector{err: fmt.Errorf("must not be called")}))
+
+	c.CaddyInternalNetwork = "caddy-internal"
+	suite.Nil(refusedSubnets(fakeNetworkInspector{err: fmt.Errorf("no such network")}))
+	withSubnet := types.NetworkResource{Internal: true}
+	withSubnet.IPAM.Config = []network.IPAMConfig{{Subnet: "192.168.128.0/18"}}
+	suite.Equal([]string{"192.168.128.0/18"}, refusedSubnets(fakeNetworkInspector{resource: withSubnet}))
 }
 
 func (suite *ContainerTestSuite) TestRestoreUnpublishedHostnames() {
