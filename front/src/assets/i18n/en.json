@@ -122,13 +122,6 @@
             "run_uid_hint": "Leave empty to keep the image's user. Set 1000:100 to share the student volume with courses that run as user 1000. Volume files then belong to this user, even if you empty the field later.",
             "run_uid_error": "Expected uid or uid:gid, positive integers, for example 1000:100"
           },
-          "no_internet": {
-            "label": "Cut internet access (exam)",
-            "tooltip": "The environment has no internet access. Only the web interface (Jupyter) stays reachable. Applies at each environment's next start.",
-            "no_http_port_error": "Without internet, only HTTP ports stay reachable: add at least one HTTP port.",
-            "required_ports_error": "Cannot cut internet access: this course requires non-HTTP ports, unreachable without internet: {{ports}}",
-            "command_port_error": "Without internet, no port is published: the command cannot contain a port variable (PORT[...])."
-          },
           "display_options": {
             "label": "Display options",
             "display_username": "Display username to the student",

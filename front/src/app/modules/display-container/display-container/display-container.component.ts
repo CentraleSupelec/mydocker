@@ -114,11 +114,6 @@ export class DisplayContainerComponent implements OnInit {
   }
 
   shouldDisplay(containerPort: IContainerPort): boolean {
-    // A lab without internet publishes no port: its SSH or TCP ports come back with port 0 and
-    // no hostname, and a guide to port 0 would only mislead the student.
-    if (containerPort.portMapTo === 0 && !containerPort.hostname) {
-      return false;
-    }
     if (this.displayOptions === undefined || this.displayOptions.displayPorts === undefined) {
       return true
     }

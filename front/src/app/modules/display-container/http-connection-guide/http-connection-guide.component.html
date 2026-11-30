@@ -10,7 +10,7 @@
       target="_blank"
       rel="noopener noreferrer"
       style="margin-top: 5px"
-      matTooltip="{{ getContainerUrl() }}"
+      matTooltip="http://{{ ipAddress }}:{{ containerPort?.portMapTo }}"
       matTooltipShowDelay=1500
     >
       {{ 'container.connection' | translate }}

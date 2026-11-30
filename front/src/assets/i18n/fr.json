@@ -122,13 +122,6 @@
             "run_uid_hint": "Laisser vide pour garder l'utilisateur de l'image. Mettre 1000:100 pour partager le volume étudiant avec les cours qui s'exécutent en tant qu'utilisateur 1000. Les fichiers du volume appartiennent alors à cet utilisateur, même si vous videz le champ ensuite.",
             "run_uid_error": "Attendu : uid ou uid:gid, entiers positifs, par exemple 1000:100"
           },
-          "no_internet": {
-            "label": "Couper l'accès internet (examen)",
-            "tooltip": "L'environnement n'a plus accès à internet. Seule l'interface web (Jupyter) reste accessible. S'applique au prochain démarrage de chaque environnement.",
-            "no_http_port_error": "Sans internet, seuls les ports HTTP restent accessibles : ajoutez au moins un port HTTP.",
-            "required_ports_error": "Impossible de couper l'accès internet : ce cours exige des ports non HTTP, inaccessibles sans internet : {{ports}}",
-            "command_port_error": "Sans internet, aucun port n'est publié : la commande ne peut pas contenir de variable de port (PORT[...])."
-          },
           "display_options": {
             "label": "Options d'affichage",
             "display_username": "Afficher l'utilisateur à l'élève",

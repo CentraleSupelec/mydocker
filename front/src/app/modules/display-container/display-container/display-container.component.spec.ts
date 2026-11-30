@@ -178,14 +178,6 @@ describe('DisplayContainerComponent', () => {
     expect(component.shouldDisplay({ mapPort: 80 } as any)).toBeTrue();
   });
 
-  it('hides a port with no published port and no hostname (lab without internet)', () => {
-    expect(component.shouldDisplay({ mapPort: 22, portMapTo: 0, connectionType: 'SSH' } as any)).toBeFalse();
-  });
-
-  it('keeps an HTTP port reached by hostname even with no published port', () => {
-    expect(component.shouldDisplay({ mapPort: 8888, portMapTo: 0, hostname: 'lab.example' } as any)).toBeTrue();
-  });
-
   // --------------------------------------------------------
   // Tests for portDisplayHasNoUserRedirect()
   // --------------------------------------------------------
