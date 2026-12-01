@@ -102,7 +102,10 @@ func (s *containerStatusService) sendContainerStatus() {
 			if desiredTask.Status.State == swarm.TaskStateComplete {
 				errorMessage = "service has completed"
 			}
-			if failed > 0 {
+			// Failed tasks left in the history (an earlier crash, a worker reboot) do not make
+			// a service whose current task runs without error unstable; they only count while
+			// no task runs.
+			if failed > 0 && desiredTask.Status.State != swarm.TaskStateRunning {
 				errorMessage = fmt.Sprintf("service has %d failed tasks and is unstable", failed)
 			}
 		} else {
