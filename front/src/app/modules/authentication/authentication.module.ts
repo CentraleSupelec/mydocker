@@ -8,7 +8,6 @@ import { HTTP_INTERCEPTORS, HttpClientModule } from "@angular/common/http";
 import { LoginAcceptComponent } from './components/login-accept/login-accept.component';
 import { TokenService } from "./services/token.service";
 import { AddTokenInterceptor } from "./services/add-token.interceptor";
-import { ForbiddenUnauthorizedInterceptor } from "./services/forbidden-unauthorized.interceptor";
 import { MatProgressSpinnerModule } from "@angular/material/progress-spinner";
 import { AutologinGuard } from './services/autologin.guard';
 import { UtilsModule } from "../utils/utils.module";
@@ -88,11 +87,6 @@ const generateAuthConfiguration = (appConfig: IAppConfig) => {
     {
       provide: HTTP_INTERCEPTORS,
       useClass: AddTokenInterceptor,
-      multi: true,
-    },
-    {
-      provide: HTTP_INTERCEPTORS,
-      useClass: ForbiddenUnauthorizedInterceptor,
       multi: true,
     },
   ]

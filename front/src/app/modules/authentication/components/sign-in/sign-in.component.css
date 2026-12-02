@@ -1,7 +1,12 @@
 .container {
   background-color: rgb(143 61 89);
-  height: 100vh;
-  width: 100vw;
+  /* min-height, not height: a card taller than the screen (long announcement, small screen,
+     zoom) makes the page scroll instead of spilling above its top. */
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 2vh 0;
+  /* 100%, not 100vw: 100vw counts a classic vertical scrollbar and would add a horizontal one. */
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -73,4 +78,19 @@
 .branding .hidden {
   opacity: 0;
   pointer-events: none;
+}
+
+/* Same neutral grey box as the welcome block on the student environment list. */
+.login-announcement {
+  padding: 20px;
+  border-radius: 10px;
+  background-color: #eeeeee6b;
+  margin: 2vh 20px;
+}
+
+/* The announcement makes the content taller than the card's minimum height, which leaves
+   space-around nothing to distribute: keep the items apart and off the bottom edge. */
+.card.has-announcement {
+  gap: 1.5vh;
+  padding-bottom: 3vh;
 }

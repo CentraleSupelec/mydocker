@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## Unreleased
 ### Added
 - A "Cut internet access (exam)" checkbox in the course technical form, off by default, shown when `config.js` sets `no_internet_enabled: true` (a platform whose Go API has an internal overlay), and also for a course that already has it on, so it can be cleared. The form refuses what the back would refuse with a 400 that carries no reason: no HTTP port, a required port that is not HTTP, a port variable in the command. Needs back with `noInternet` and Go API with `CaddyInternalNetwork`
+- The content block `login-announcement`, once an administrator enables it from the content admin page, is shown in a grey box on the login page, to visitors not logged in, and above the student environment list. Meant for a holiday closure notice; there is no date-based switch. Both pages read it as a visitor not logged in, without the session token. Disabled, absent, or refused by an older back, nothing is shown. Needs back with the public `login-announcement` block
 ### Changed
+- The login card grows to fit its content instead of keeping a fixed height
 - On the lab page, a port with no published port and no hostname (the SSH or TCP ports of a lab without internet) shows no connection guide instead of one pointing at port 0
 - The web access button's tooltip shows the address the button opens (the lab's hostname when it has one) instead of the IP and published port
 

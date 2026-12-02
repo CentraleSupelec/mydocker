@@ -12,6 +12,8 @@ import { TokenService } from "../../services/token.service";
 import { Location } from "@angular/common";
 import { IBasicCourseWithSession } from "src/app/modules/shell/interfaces/course";
 import { TranslateService } from "@ngx-translate/core";
+import { ContentsApiService } from "src/app/modules/content-access/services/contents-api.service";
+import { IContent } from "src/app/modules/content/interfaces/content";
 
 @Component({
   selector: 'app-sign-in',
@@ -34,6 +36,7 @@ export class SignInComponent implements OnInit {
   errorMessage: string | undefined = undefined;
   magicLinkExpirationInMinutes: number | undefined = undefined
   languages = LANGUAGES;
+  loginAnnouncement: IContent | null = null;
 
   constructor(
     @Inject(APP_CONFIG) readonly config: IAppConfig,
@@ -46,10 +49,15 @@ export class SignInComponent implements OnInit {
     private readonly tokenService: TokenService,
     private router: Router,
     private location: Location,
-    private readonly translate: TranslateService
+    private readonly translate: TranslateService,
+    private readonly contentsApiService: ContentsApiService,
   ) {}
 
   ngOnInit(): void {
+    this.contentsApiService.getLoginAnnouncement().subscribe((content) => {
+      this.loginAnnouncement = content;
+    });
+
     this.isOIDCLoginEnabled = !!(this.config.oidc_authority && this.config.oidc_authority && this.config.oidc_scope);
     this.isCasLoginEnabled = !!this.config.cas.login_url;
     this.showButtons = this.config.auto_login !== TokenOrigin.CAS
@@ -64,8 +72,8 @@ export class SignInComponent implements OnInit {
     this.errorMessage = (this.location.getState() as { error_message?: string })?.error_message;
 
     if (this.isMagicLink && this.tokenService.isSignedIn()) {
-      this.userCourseApiService.getUserCourses().subscribe({
-        next: (userCourses: IBasicCourseWithSession[]) => {
+      this.userCourseApiService.getUserCourses().subscribe(
+        (userCourses: IBasicCourseWithSession[]) => {
           const course = userCourses.find(userCourse => userCourse.uuid == this.courseUuid)
           if (course) {
             this.router.navigate(['/shell'], {queryParams: {course_id: course.id}})
@@ -74,11 +82,8 @@ export class SignInComponent implements OnInit {
               error_message: this.translate.instant('sign_in.course_not_found')
             }})
           }
-        },
-        // a 401 drops the stored session (see ForbiddenUnauthorizedInterceptor) and this page then
-        // shows its sign-in form: nothing more to do here
-        error: () => undefined,
-      })
+        }
+      )
     }
 
     if (this.courseUuid !== null) {
