@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - On the lab page, a port with no published port and no hostname (the SSH or TCP ports of a lab without internet) shows no connection guide instead of one pointing at port 0
 - The web access button's tooltip shows the address the button opens (the lab's hostname when it has one) instead of the IP and published port
+### Fixed
+- A missing, zero or invalid `polling_interval_in_milliseconds` in `config.js` no longer makes the course list poll `/courses/active` with no pause (about 250 requests per second per open page, measured on a monolith install); it falls back to 30 s. A numeric string is accepted.
 
 ## 2.31.1
 ### Fixed
