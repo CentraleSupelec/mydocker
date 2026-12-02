@@ -116,10 +116,9 @@ describe('A session the server refuses', () => {
     await fixture.whenStable();
   }
 
-  it('signs the user out and sends them to the login page, once, on a 401 from the server', async () => {
+  it('signs the user out and sends them to the login page, once, remembering the page, on a 401 from the server', async () => {
     signIn();
-    await navigate('/shell');
-    expect(router.url).toBe('/shell');
+    await navigate('/shell?course_id=7');
     urls.length = 0;
 
     let refused: number | undefined;
@@ -130,8 +129,77 @@ describe('A session the server refuses', () => {
     expect(refused).toBe(401);
     expect(tokenService.getToken()).toBeNull();
     expect(localStorage.getItem(STORED_TOKEN_KEY)).toBeNull();
-    expect(router.url).toBe('/login');
-    expect(urls).toEqual(['/login']);
+    expect(urls.length).toBe(1);
+    const target = router.parseUrl(router.url);
+    expect(target.root.children['primary'].segments.map(segment => segment.path)).toEqual(['login']);
+    expect(target.queryParams['redirectTo']).toBe('/shell?course_id=7');
+  });
+
+  // An LTI launch lands on a page whose URL carries the launch token. Sending the user back there
+  // with it would make AutologinGuard load the refused token again over the new session.
+  it('leaves the LTI launch token out of the page it remembers', async () => {
+    signIn();
+    await navigate('/shell?course_id=7&idtoken=launch');
+    urls.length = 0;
+
+    http.get(`${BACK_URL}courses/joined`).subscribe({ error: () => undefined });
+    answer(`${BACK_URL}courses/joined`, '', 401);
+    await fixture.whenStable();
+
+    const target = router.parseUrl(router.url);
+    expect(target.root.children['primary'].segments.map(segment => segment.path)).toEqual(['login']);
+    expect(target.queryParams['redirectTo']).toBe('/shell?course_id=7');
+  });
+
+  it('acts once when several requests of the same session are refused together', async () => {
+    signIn();
+    await navigate('/shell');
+    urls.length = 0;
+
+    http.get(`${BACK_URL}courses/joined`).subscribe({ error: () => undefined });
+    http.get(`${BACK_URL}courses/active`).subscribe({ error: () => undefined });
+    answer(`${BACK_URL}courses/joined`, '', 401);
+    answer(`${BACK_URL}courses/active`, '', 401);
+    await fixture.whenStable();
+
+    expect(tokenService.getToken()).toBeNull();
+    expect(urls.length).toBe(1);
+  });
+
+  // Polling keeps running for a moment after a sign-out that leaves for the CAS or OIDC logout page.
+  // Its next request carries no token and gets a 401: sending the user to the login page then would
+  // start an automatic sign-in that can replace the logout.
+  it('does nothing on a 401 to a request sent with no token', async () => {
+    await navigate('/shell');
+    expect(tokenService.getToken()).toBeNull();
+    urls.length = 0;
+
+    http.get(`${BACK_URL}courses/active`).subscribe({ error: () => undefined });
+    answer(`${BACK_URL}courses/active`, '', 401);
+    await fixture.whenStable();
+
+    expect(urls).toEqual([]);
+  });
+
+  it('keeps a newer session when a request sent with the previous token is refused late', async () => {
+    signIn();
+    await navigate('/shell');
+    http.get(`${BACK_URL}courses/active`).subscribe({ error: () => undefined });
+    const late = backend.expectOne(`${BACK_URL}courses/active`);
+
+    // signed in again before the old request is answered
+    zone.run(() => tokenService.loadToken(jwtExpiringAt(Date.now() + 2 * DAY_MS)).subscribe());
+    answer(`${BACK_URL}user/roles/`, ['ROLE_USER']);
+    const newer = tokenService.getToken();
+    expect(late.request.headers.get('Authorization')).not.toBe('Bearer ' + newer?.encodedToken);
+    urls.length = 0;
+
+    zone.run(() => late.flush('', { status: 401, statusText: 'Refused' }));
+    await fixture.whenStable();
+
+    expect(tokenService.getToken()).toBe(newer);
+    expect(localStorage.getItem(STORED_TOKEN_KEY)).toBe(newer?.encodedToken ?? null);
+    expect(urls).toEqual([]);
   });
 
   it('signs the user out at startup when the server refuses the stored token', async () => {
