@@ -71,8 +71,6 @@ class ComputeTypeServiceDeleteTest {
 
     @Test
     void deletesAnUnusedComputeType() {
-        when(computeTypeRepository.countByTechnicalNameAndCluster("", computeType.getCluster())).thenReturn(1L);
-
         service.deleteComputeType(computeType);
 
         verify(computeTypeRepository).delete(computeType);

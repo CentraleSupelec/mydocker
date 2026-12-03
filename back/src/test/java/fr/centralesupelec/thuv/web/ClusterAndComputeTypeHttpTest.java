@@ -50,6 +50,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -251,8 +252,79 @@ class ClusterAndComputeTypeHttpTest {
         assertThat(rows).isEqualTo(1);
     }
 
+    private String emptyIdBody(Long clusterId) {
+        return """
+                {"displayName": "Second %s", "technicalName": "", "storageBackend": "LOCAL", "cluster": %s}
+                """.formatted(UUID.randomUUID(), clusterId);
+    }
+
+    private long emptyIdCount(Long clusterId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM compute_types WHERE technical_name = '' AND cluster_id = ?",
+                Long.class, clusterId
+        );
+    }
+
     @Test
-    void deleteAComputeTypeUsedByACourseIs409() throws Exception {
+    void aSecondComputeTypeWithoutIdentifierInTheSameClusterIs400AndNotStored() throws Exception {
+        User admin = createUser("ROLE_ADMIN");
+        Long clusterId = defaultComputeType().getCluster().getId();
+
+        mockMvc.perform(post("/admin/compute-types")
+                        .header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emptyIdBody(clusterId)))
+                .andExpect(status().isBadRequest());
+
+        assertThat(emptyIdCount(clusterId)).isEqualTo(1);
+    }
+
+    @Test
+    void aComputeTypeWithoutIdentifierInAnotherClusterIsAccepted() throws Exception {
+        User admin = createUser("ROLE_ADMIN");
+        Cluster other = new Cluster();
+        other.setName("other-" + UUID.randomUUID());
+        other.setGoAddress("127.0.0.1");
+        other.setGoPort(1);
+        other = clusterRepository.saveAndFlush(other);
+
+        mockMvc.perform(post("/admin/compute-types")
+                        .header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emptyIdBody(other.getId())))
+                .andExpect(status().isOk());
+
+        assertThat(emptyIdCount(other.getId())).isEqualTo(1);
+    }
+
+    @Test
+    void updatingTheOnlyComputeTypeWithoutIdentifierIsAccepted() throws Exception {
+        User admin = createUser("ROLE_ADMIN");
+        Long clusterId = defaultComputeType().getCluster().getId();
+
+        mockMvc.perform(put("/admin/compute-types/" + defaultComputeType().getId())
+                        .header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emptyIdBody(clusterId)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void deleteTheComputeTypeWithoutIdentifierSucceeds() throws Exception {
+        User admin = createUser("ROLE_ADMIN");
+
+        mockMvc.perform(delete("/admin/compute-types/" + defaultComputeType().getId())
+                        .header("Authorization", bearer(admin)))
+                .andExpect(status().isOk());
+
+        Integer rows = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM compute_types WHERE id = ?", Integer.class, defaultComputeType().getId()
+        );
+        assertThat(rows).isZero();
+    }
+
+    @Test
+    void deleteAComputeTypeUsedByACourseIs409()throws Exception {
         User admin = createUser("ROLE_ADMIN");
         ComputeType computeType = createComputeType(defaultComputeType().getCluster());
         createCourse(admin, computeType);

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## Unreleased
 ### Fixed
 - A failed autoscaling init for a cluster is logged with the cluster name and the real error. Before, the log call itself failed with "Format specifier '%s'", which turned a deployment reported DONE by the Go API into ERROR (with the deployment error mail) and replaced the Go API's error text of a failed one
+- Saving a compute type that would be a second one without an identifier (empty technical name) in its cluster answers 400 before anything is saved; before, the row was stored and the page showed an error. The rule is now "at most one per cluster" (types without a cluster count as one group), checked on create and update. Deleting the compute type without an identifier is allowed and answers 200; before, it answered 400 although the row was deleted. Create, update and delete run in a transaction
 
 ## 2.38.0
 ### Added

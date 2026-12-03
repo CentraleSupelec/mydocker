@@ -45,7 +45,6 @@ class ComputeTypeServiceDeletePushTest {
     @BeforeEach
     void deploymentIsOn() {
         ReflectionTestUtils.setField(service, "deploymentEnabled", true);
-        when(computeTypeRepository.countByTechnicalNameAndCluster("", cluster)).thenReturn(1L);
     }
 
     @Test
