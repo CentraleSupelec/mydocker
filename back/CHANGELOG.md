@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 2.38.0
 ### Added
 - A course can cut its labs' internet access (exams) through `noInternet`, stored in the new column `courses.no_internet` (not null, default false, changeset 54) and sent to the Go API as `ContainerRequestOptions.noInternet` (field 19). A null value on update keeps the stored one, so a front that does not send the field cannot turn internet back on. Saving such a course answers 400 when it has no HTTP port, requires a port that is not HTTP, or uses a port variable in its command. When a lab of such a course comes back with a published port (an older Go API), the back records a failed start without address, port or credentials and shuts the lab down. Needs the Go API with field 19 deployed first: an older Go API ignores the field
 - The content block `login-announcement` is readable without being logged in: `GET /content/login-announcement` answers 200 with the block when it is enabled and 404 when it is disabled or absent, with or without a token. Every other slug, `welcome` included, still needs a logged-in user. Changeset 55 seeds the block disabled, with an instruction text for administrators, unless a block with that slug already exists: such a block (created by an administrator under the title "Login announcement") is kept as it is, and becomes public if it is enabled, so check it before upgrading. Administrators enable it and write its text (a holiday closure notice, for example) from the content admin page. Shown by a front with the login-page banner
