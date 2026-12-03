@@ -1,8 +1,9 @@
 <div class="container">
   <div class="card"
     *ngIf="showButtons; else spinner"
-    [style.height]="containerDimension"
+    [style.min-height]="containerDimension"
     [style.width]="containerDimension"
+    [class.has-announcement]="loginAnnouncement"
   >
     <mat-menu #langMenu="matMenu">
       <button
@@ -27,6 +28,9 @@
       </button>
     </div>
     <h2>{{ 'sign_in.welcome' | translate }} {{appName}} !</h2>
+
+    <div class="login-announcement" *ngIf="loginAnnouncement" [innerHtml]="loginAnnouncement.richText">
+    </div>
 
     <mat-card *ngIf="errorMessage" class="alert-banner" style="margin-bottom: 40px;">
       <div class="alert-content">
