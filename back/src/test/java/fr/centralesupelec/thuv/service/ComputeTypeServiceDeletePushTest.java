@@ -11,6 +11,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -65,6 +67,27 @@ class ComputeTypeServiceDeletePushTest {
 
         verify(computeTypeRepository).delete(computeType);
         verify(initAutoscalingService).sendInitRequest(cluster);
+    }
+
+    @Test
+    void insideATransactionThePushWaitsForTheCommitAndIsDroppedOnRollback() throws Exception {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.deleteComputeType(computeType);
+            verify(computeTypeRepository).flush();
+            verifyNoInteractions(initAutoscalingService);
+
+            // Rollback: afterCommit is never called, so nothing is sent.
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(s -> s.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+            verifyNoInteractions(initAutoscalingService);
+
+            // Commit: the push runs from afterCommit.
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            verify(initAutoscalingService).sendInitRequest(cluster);
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     // Guard, green today: nothing is sent when the delete is refused or deployment is off.

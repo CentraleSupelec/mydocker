@@ -15,6 +15,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
@@ -36,16 +38,44 @@ public class ComputeTypeService {
         computeTypeMapper.updateComputeType(dto, computeType);
         this.validateAtMostOneEmptyTechnicalName(computeType);
         this.computeTypeRepository.saveAndFlush(computeType);
-        if (deploymentEnabled && computeType.getCluster() != null && computeType.getCluster().getDeploymentEnabled()) {
+        pushToGoApiAfterCommit(computeType, computeType.getTechnicalName(), "Successfully updated autoscaling config");
+        return computeType;
+    }
+
+    /**
+     * The push is a blocking gRPC call: it runs after the commit so a slow Go API never holds a
+     * database connection or row lock, and a rolled back change is never sent. A failed push is
+     * logged only. Without an active transaction synchronization it runs at once.
+     * A save names the saved type, even if nothing changed, so the Go API resumes it if it had
+     * stopped; a delete passes null and names no type.
+     */
+    private void pushToGoApiAfterCommit(ComputeType computeType, String savedTechnicalName, String successMessage) {
+        if (!deploymentEnabled || computeType.getCluster() == null
+                || !computeType.getCluster().getDeploymentEnabled()) {
+            return;
+        }
+        Runnable push = () -> {
             try {
-                // Name the saved type, even if nothing changed, so the Go API resumes it if it had stopped.
-                initAutoscalingService.sendInitRequest(computeType.getCluster(), computeType.getTechnicalName());
-                logger.info("Successfully updated autoscaling config");
+                if (savedTechnicalName == null) {
+                    initAutoscalingService.sendInitRequest(computeType.getCluster());
+                } else {
+                    initAutoscalingService.sendInitRequest(computeType.getCluster(), savedTechnicalName);
+                }
+                logger.info(successMessage);
             } catch (Exception e) {
                 logger.error(String.format("Could not update autoscaling config : %s", e.getMessage()), e);
             }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    push.run();
+                }
+            });
+        } else {
+            push.run();
         }
-        return computeType;
     }
 
     /**
@@ -93,13 +123,6 @@ public class ComputeTypeService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Compute type is still in use", e);
         }
         // The Go API must drop the deleted type, so send it the complete list again.
-        if (deploymentEnabled && computeType.getCluster() != null && computeType.getCluster().getDeploymentEnabled()) {
-            try {
-                initAutoscalingService.sendInitRequest(computeType.getCluster());
-                logger.info("Successfully updated autoscaling config after a compute type delete");
-            } catch (Exception e) {
-                logger.error(String.format("Could not update autoscaling config : %s", e.getMessage()), e);
-            }
-        }
+        pushToGoApiAfterCommit(computeType, null, "Successfully updated autoscaling config after a compute type delete");
     }
 }

@@ -324,7 +324,7 @@ class ClusterAndComputeTypeHttpTest {
     }
 
     @Test
-    void deleteAComputeTypeUsedByACourseIs409()throws Exception {
+    void deleteAComputeTypeUsedByACourseIs409() throws Exception {
         User admin = createUser("ROLE_ADMIN");
         ComputeType computeType = createComputeType(defaultComputeType().getCluster());
         createCourse(admin, computeType);
