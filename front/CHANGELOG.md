@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 2.32.0
 ### Added
 - A "Cut internet access (exam)" checkbox in the course technical form, off by default, shown when `config.js` sets `no_internet_enabled: true` (a platform whose Go API has an internal overlay), and also for a course that already has it on, so it can be cleared. The form refuses what the back would refuse with a 400 that carries no reason: no HTTP port, a required port that is not HTTP, a port variable in the command. Needs back with `noInternet` and Go API with `CaddyInternalNetwork`
 - The content block `login-announcement`, once an administrator enables it from the content admin page, is shown in a grey box on the login page, to visitors not logged in, and above the student environment list. Meant for a holiday closure notice; there is no date-based switch. Both pages read it as a visitor not logged in, without the session token. Disabled, absent, or refused by an older back, nothing is shown. Needs back with the public `login-announcement` block
@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - The web access button's tooltip shows the address the button opens (the lab's hostname when it has one) instead of the IP and published port
 ### Fixed
 - A missing, zero or invalid `polling_interval_in_milliseconds` in `config.js` no longer makes the course list poll `/courses/active` with no pause (about 250 requests per second per open page, measured on a monolith install); it falls back to 30 s. A numeric string is accepted.
+- A user whose computer clock is wrong stays signed in. The front no longer decides that the session has expired by comparing the token's expiry date with the browser clock: a held token counts until the back refuses it with a 401, and that 401 ends the session. A 401 ends it only when the request carried the token held at that moment, so an answer to an older token, or a poll sent without a token after a sign-out, changes nothing. The user then lands on the login page, which brings them back to the page they were on, without the LTI `idtoken` (it would load the refused token again after the new sign-in). At startup and on a course access link, only the token is dropped and the page shows its own form
 
 ## 2.31.1
 ### Fixed
