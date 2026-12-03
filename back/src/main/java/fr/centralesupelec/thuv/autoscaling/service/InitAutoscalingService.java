@@ -66,30 +66,14 @@ public class InitAutoscalingService {
                 .build();
     }
 
-    /**
-     * Sends the complete list of the autoscaled types of the cluster to its Go API, naming the type
-     * an administrator just created or saved (InitAutoscalingRequest.changedOwner), so that the Go
-     * API starts creating VMs again for it if it had stopped.
-     */
-    public void sendInitRequest(Cluster cluster, String changedOwner) throws Exception {
+    public void sendInitRequest(Cluster cluster) throws Exception {
         containerServiceGrpc.containerServiceBlockingStub asyncStub = containerServiceGrpc.newBlockingStub(channels.get(cluster.getName()));
-        InitAutoscalingRequest request = buildRequest(cluster)
-                .toBuilder()
-                .setChangedOwner(changedOwner == null ? "" : changedOwner)
-                .build();
+        InitAutoscalingRequest request = buildRequest(cluster);
         logger.debug("Initializing autoscaling config {}", request);
         InitAutoscalingResponse initAutoscalingResponse = asyncStub.initAutoscaling(request);
         if (!initAutoscalingResponse.getError().isEmpty()) {
             throw new Exception(initAutoscalingResponse.getError());
         }
-    }
-
-    /**
-     * Sends the complete list with no type named: the push after a delete and after a deployment
-     * must not make the Go API resume a type it had stopped.
-     */
-    public void sendInitRequest(Cluster cluster) throws Exception {
-        sendInitRequest(cluster, "");
     }
 
     public void initAutoscalingByCluster(Cluster cluster) {
@@ -99,7 +83,7 @@ public class InitAutoscalingService {
                 isAutoscalingInitializedMap.put(cluster.getName(), true);
                 logger.info(String.format("Successfully initialized autoscaling config for cluster %s", cluster.getName()));
             } catch (Exception e) {
-                logger.error(String.format("Could not initialize autoscaling config for cluster %s : %s", e.getMessage()), cluster.getName(), e);
+                logger.error(String.format("Could not initialize autoscaling config for cluster %s : %s", cluster.getName(), e.getMessage()), e);
             }
         } else {
             logger.debug(String.format("Autoscaling already initialized for cluster %s, skipping", cluster.getName()));

@@ -36,8 +36,7 @@ public class ComputeTypeService {
         this.validateEmptyTechnicalName(computeType.getCluster());
         if (deploymentEnabled && computeType.getCluster().getDeploymentEnabled()) {
             try {
-                // Name the saved type, even if nothing changed, so the Go API resumes it if it had stopped.
-                initAutoscalingService.sendInitRequest(computeType.getCluster(), computeType.getTechnicalName());
+                initAutoscalingService.sendInitRequest(computeType.getCluster());
                 logger.info("Successfully updated autoscaling config");
             } catch (Exception e) {
                 logger.error(String.format("Could not update autoscaling config : %s", e.getMessage()), e);
