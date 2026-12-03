@@ -37,8 +37,10 @@ export class TokenService {
     }
   }
 
+  // Only the server judges the session, with its own clock: a held token counts until the server
+  // refuses it (a 401 drops it, see ForbiddenUnauthorizedInterceptor).
   isSignedIn(): boolean {
-    return this.token !== null && this.token.expirationDate > new Date();
+    return this.token !== null;
   }
 
   getToken(): IJWTToken | null {
@@ -80,7 +82,8 @@ export class TokenService {
         }),
         map(() => this.token),
         tap(() => {
-          this.tokenSubject.next(token);
+          // the token may have been dropped meanwhile, when the server refused it
+          this.tokenSubject.next(this.token);
         }),
       );
   }

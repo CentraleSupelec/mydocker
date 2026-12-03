@@ -72,8 +72,8 @@ export class SignInComponent implements OnInit {
     this.errorMessage = (this.location.getState() as { error_message?: string })?.error_message;
 
     if (this.isMagicLink && this.tokenService.isSignedIn()) {
-      this.userCourseApiService.getUserCourses().subscribe(
-        (userCourses: IBasicCourseWithSession[]) => {
+      this.userCourseApiService.getUserCourses().subscribe({
+        next: (userCourses: IBasicCourseWithSession[]) => {
           const course = userCourses.find(userCourse => userCourse.uuid == this.courseUuid)
           if (course) {
             this.router.navigate(['/shell'], {queryParams: {course_id: course.id}})
@@ -82,8 +82,11 @@ export class SignInComponent implements OnInit {
               error_message: this.translate.instant('sign_in.course_not_found')
             }})
           }
-        }
-      )
+        },
+        // a 401 drops the stored session (see ForbiddenUnauthorizedInterceptor) and this page then
+        // shows its sign-in form: nothing more to do here
+        error: () => undefined,
+      })
     }
 
     if (this.courseUuid !== null) {
