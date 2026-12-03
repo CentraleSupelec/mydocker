@@ -59,6 +59,17 @@ export interface IAppConfig {
  */
 export const DEFAULT_START_RESPONSE_TIMEOUT_IN_SECONDS = 420;
 
+// Without a positive value the course list polls the back with no pause (measured: about 250
+// requests per second per open page), so a missing or invalid setting falls back to 30 s.
+export const DEFAULT_POLLING_INTERVAL_IN_MILLISECONDS = 30000;
+
+export function pollingIntervalOrDefault(value: unknown): number {
+  const ms = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0
+    ? ms
+    : DEFAULT_POLLING_INTERVAL_IN_MILLISECONDS;
+}
+
 export const APP_CONFIG = new InjectionToken<IAppConfig>('config');
 
 export function appConstantFactory(): IAppConfig {
@@ -84,7 +95,7 @@ export function appConstantFactory(): IAppConfig {
     information: appConstants.information,
     app_name: appConstants.app_name,
     magic_link_expiration_in_minutes: appConstants.magic_link_expiration_in_minutes,
-    polling_interval_in_milliseconds: appConstants.polling_interval_in_milliseconds,
+    polling_interval_in_milliseconds: pollingIntervalOrDefault(appConstants.polling_interval_in_milliseconds),
     start_response_timeout_in_seconds: appConstants.start_response_timeout_in_seconds
       ?? DEFAULT_START_RESPONSE_TIMEOUT_IN_SECONDS
   };

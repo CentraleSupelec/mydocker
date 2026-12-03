@@ -34,7 +34,6 @@ export class CourseListComponent implements OnInit, OnDestroy, AfterViewInit {
   activeCourses: Record<string, boolean> = {};
   private destroy$ = new Subject<void>();
   welcomeContent: IContent | null = null;
-  loginAnnouncement: IContent | null = null;
 
   constructor(
     @Inject(APP_CONFIG) readonly config: IAppConfig,
@@ -49,10 +48,6 @@ export class CourseListComponent implements OnInit, OnDestroy, AfterViewInit {
     const helpInfo = this.config.information?.find((info) => info.name === "help");
     this.documentationUrl = helpInfo?.url || "https://example.com/documentation";
     this.showInformationMessage = !!helpInfo;
-
-    this.contentsApiService.getLoginAnnouncement().subscribe((content) => {
-      this.loginAnnouncement = content;
-    });
 
     this.contentsApiService.getContentBySlug("welcome").subscribe({
       next: (content) => {

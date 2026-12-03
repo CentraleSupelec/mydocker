@@ -50,29 +50,6 @@ describe('CourseListComponent', () => {
   it('should create', () => {
     expect(component).toBeTruthy();
   });
-
-  it('shows the login announcement above the welcome block', () => {
-    const httpMock = TestBed.inject(HttpTestingController);
-    httpMock.expectOne((req) => req.url.endsWith('content/login-announcement')).flush({
-      id: 2, title: 'Login announcement', richText: '<p>Closed from 20 to 5</p>', slug: 'login-announcement', enabled: true,
-    });
-    httpMock.expectOne((req) => req.url.endsWith('content/welcome')).flush({
-      id: 1, title: 'Welcome', richText: '<p>Welcome text</p>', slug: 'welcome', enabled: true,
-    });
-    fixture.detectChanges();
-
-    const boxes: HTMLElement[] = Array.from(fixture.nativeElement.querySelectorAll('.welcome-content'));
-    expect(boxes.map((box) => box.textContent?.trim())).toEqual(['Closed from 20 to 5', 'Welcome text']);
-  });
-
-  it('shows no announcement box when the back answers 404', () => {
-    const httpMock = TestBed.inject(HttpTestingController);
-    httpMock.expectOne((req) => req.url.endsWith('content/login-announcement'))
-      .flush(null, { status: 404, statusText: 'Not Found' });
-    fixture.detectChanges();
-
-    expect(fixture.nativeElement.querySelector('.login-announcement')).toBeNull();
-  });
 });
 
 describe('CourseListComponent, consuming the launch parameter', () => {
