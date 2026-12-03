@@ -44,8 +44,9 @@ public class ComputeTypeService {
 
     /**
      * The push is a blocking gRPC call: it runs after the commit so a slow Go API never holds a
-     * database connection or row lock, and a rolled back change is never sent. A failed push is
-     * logged only. Without an active transaction synchronization it runs at once.
+     * row lock, and a rolled back change is never sent. The request may still hold its database
+     * connection during the push. A failed push is logged only. Without an active transaction
+     * synchronization it runs at once.
      * A save names the saved type, even if nothing changed, so the Go API resumes it if it had
      * stopped; a delete passes null and names no type.
      */
