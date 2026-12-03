@@ -20,7 +20,6 @@ import { CleanWorkersFormComponent } from './components/clean-workers-form/clean
 import { MatCheckboxModule } from "@angular/material/checkbox";
 import { DeploymentListComponent } from './components/deployment-list/deployment-list.component';
 import { MatTableModule } from "@angular/material/table";
-import { MatPaginatorModule } from "@angular/material/paginator";
 import { DeploymentViewComponent } from './components/deployment-view/deployment-view.component';
 import { ConfirmDialogModule } from "../utils/confirm-dialog/confirm-dialog.module";
 import { UtilsModule } from "../utils/utils.module";
@@ -53,7 +52,6 @@ import { TranslateModule } from '@ngx-translate/core';
         MatInputModule,
         MatCheckboxModule,
         MatTableModule,
-        MatPaginatorModule,
         ConfirmDialogModule,
         UtilsModule,
         RegionsModule,

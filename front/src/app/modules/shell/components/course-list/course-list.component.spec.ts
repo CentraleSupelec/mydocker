@@ -73,6 +73,26 @@ describe('CourseListComponent', () => {
 
     expect(fixture.nativeElement.querySelector('.login-announcement')).toBeNull();
   });
+
+  it('logs nothing and shows nothing when no welcome text exists (404)', () => {
+    const errorSpy = spyOn(console, 'error');
+    const httpMock = TestBed.inject(HttpTestingController);
+    httpMock.expectOne((req) => req.url.endsWith('content/welcome'))
+      .flush(null, { status: 404, statusText: 'Not Found' });
+    fixture.detectChanges();
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('.welcome-content')).toBeNull();
+  });
+
+  it('logs the failure when the welcome text cannot be loaded for another reason', () => {
+    const errorSpy = spyOn(console, 'error');
+    const httpMock = TestBed.inject(HttpTestingController);
+    httpMock.expectOne((req) => req.url.endsWith('content/welcome'))
+      .flush(null, { status: 500, statusText: 'Server Error' });
+
+    expect(errorSpy).toHaveBeenCalledWith('Failed to load welcome content', jasmine.anything());
+  });
 });
 
 describe('CourseListComponent, consuming the launch parameter', () => {

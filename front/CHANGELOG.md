@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+### Fixed
+- The student dashboard no longer logs "Failed to load welome content" (typo included) in the browser console when no welcome text exists: a 404 on the welcome content leaves the area empty and logs nothing. Other errors are still logged, spelled "welcome"
+
 ## 2.32.0
 ### Added
 - A "Cut internet access (exam)" checkbox in the course technical form, off by default, shown when `config.js` sets `no_internet_enabled: true` (a platform whose Go API has an internal overlay), and also for a course that already has it on, so it can be cleared. The form refuses what the back would refuse with a 400 that carries no reason: no HTTP port, a required port that is not HTTP, a port variable in the command. Needs back with `noInternet` and Go API with `CaddyInternalNetwork`

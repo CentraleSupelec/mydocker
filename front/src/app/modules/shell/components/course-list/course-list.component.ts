@@ -58,8 +58,11 @@ export class CourseListComponent implements OnInit, OnDestroy, AfterViewInit {
       next: (content) => {
         this.welcomeContent = content;
       },
-      error: (_err) => {
-        console.error('Failed to load welome content');
+      error: (err) => {
+        // No welcome text written yet answers 404: nothing to show and nothing to log.
+        if (err?.status !== 404) {
+          console.error('Failed to load welcome content', err);
+        }
       }
     });
 

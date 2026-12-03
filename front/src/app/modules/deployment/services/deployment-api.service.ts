@@ -1,11 +1,10 @@
 import { Inject, Injectable } from '@angular/core';
-import { HttpClient, HttpParams } from "@angular/common/http";
+import { HttpClient } from "@angular/common/http";
 import { APP_CONFIG, IAppConfig } from "../../../app-config";
 import { IDeployment, IUpdateDeployment } from "../interfaces/deployment";
 import { Observable } from "rxjs";
 import { IDeploymentSession } from "../interfaces/deployment-session";
 import { IRegionWorkerWithSession } from "../interfaces/region-worker";
-import { IPageResponse } from "../../utils/page";
 
 @Injectable({
   providedIn: 'root'
@@ -17,14 +16,10 @@ export class DeploymentApiService {
     private readonly httClient: HttpClient,
   ) { }
 
-  getDeployments(page: number, size: number): Observable<IPageResponse<IDeployment>> {
-    const params: HttpParams = new HttpParams()
-      .append('page', page.toString())
-      .append('size', size.toString())
-    return this.httClient.get<IPageResponse<IDeployment>>(
-      `${this.config.back_url}admin/deployment`, {
-        params: params,
-      })
+  getDeployments(): Observable<IDeployment[]> {
+    return this.httClient.get<IDeployment[]>(
+      `${this.config.back_url}admin/deployment`
+    )
   }
 
   getDeployment(id: number): Observable<IDeployment> {

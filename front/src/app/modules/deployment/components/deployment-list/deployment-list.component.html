@@ -80,7 +80,3 @@
   <mat-row mat-row *matRowDef="let element; columns: columnsToDisplay;"></mat-row>
   <mat-footer-row *matFooterRowDef="['noData']" [ngClass]="{'hide': deployments.length !== 0}"></mat-footer-row>
 </mat-table>
-
-<mat-paginator [length]="deploymentsSize"
-               [pageSizeOptions]="[25]">
-</mat-paginator>
