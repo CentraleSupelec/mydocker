@@ -1,0 +1,3 @@
+---
+# Labs are served at <random>.labs.example.org. DNS: *.labs.example.org points at the swarm nodes.
+reverse_proxy_url: labs.example.org

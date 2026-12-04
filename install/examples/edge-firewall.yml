@@ -1,0 +1,105 @@
+---
+# Only for machines whose only address is public, with no firewall in front of them. With a
+# private network and a firewall at the network edge, do not use this play.
+# On each swarm node, on the interface of the default route only, it applies the policy of the
+# "Exposed ports" table of the security page:
+# - swarm ports 2377/tcp, 7946/tcp+udp and 4789/udp from the swarm nodes only,
+# - port 50000 on the manager from the web node only,
+# - lab ports 10100 to 15000 from the web node only,
+# - port 111 (rpcbind) closed.
+# It does not filter other ports, 22, 80 and 443 included. It covers IPv4 only.
+# Each machine's ansible_host must be the address of its default route (no NAT).
+# To add a swarm node, run this play on the whole inventory before the swarm play.
+# Docker publishes lab ports in ingress mode and rewrites their destination before the
+# DOCKER-USER chain, so the lab rule matches the original destination port (conntrack).
+# A systemd unit adds the rules at boot, before Docker starts. Docker requires the unit: if the
+# rules cannot be added, Docker does not start, so no lab runs without them.
+# This play never restarts the unit: Docker requires it, so a unit restart would restart Docker
+# and stop every lab on the node.
+# Usage: ansible-playbook -i hosts --vault-password-file .vault-pass edge-firewall.yml
+- name: Host firewall for swarm nodes without an edge firewall
+  hosts: docker_swarm
+  become: true
+  vars:
+    web_ip: "{{ hostvars[groups['web'][0]].ansible_host }}"
+    peers: "{{ groups['docker_swarm'] | map('extract', hostvars, 'ansible_host') | list }}"
+    nic: "{{ ansible_default_ipv4.interface }}"
+    script: /usr/local/sbin/mydocker-edge-firewall
+  tasks:
+    - name: Write the rule script
+      ansible.builtin.copy:
+        dest: "{{ script }}"
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          set -e
+          iptables -N MYDOCKER-EDGE 2>/dev/null || true
+          iptables -F MYDOCKER-EDGE
+          {% for ip in peers %}
+          iptables -A MYDOCKER-EDGE -s {{ ip }} -p tcp -m multiport --dports 2377,7946 -j RETURN
+          iptables -A MYDOCKER-EDGE -s {{ ip }} -p udp -m multiport --dports 7946,4789 -j RETURN
+          {% endfor %}
+          iptables -A MYDOCKER-EDGE -p tcp -m multiport --dports 2377,7946 -j DROP
+          iptables -A MYDOCKER-EDGE -p udp -m multiport --dports 7946,4789 -j DROP
+          iptables -A MYDOCKER-EDGE -p tcp --dport 111 -j DROP
+          iptables -A MYDOCKER-EDGE -p udp --dport 111 -j DROP
+          {% if inventory_hostname in groups['docker_swarm_manager'] %}
+          iptables -A MYDOCKER-EDGE -s {{ web_ip }} -p tcp --dport 50000 -j RETURN
+          iptables -A MYDOCKER-EDGE -p tcp --dport 50000 -j DROP
+          {% endif %}
+          iptables -C INPUT -i {{ nic }} -j MYDOCKER-EDGE 2>/dev/null || iptables -I INPUT -i {{ nic }} -j MYDOCKER-EDGE
+          iptables -N DOCKER-USER 2>/dev/null || true
+          for p in tcp udp; do
+            R="DOCKER-USER -i {{ nic }} ! -s {{ web_ip }} -p $p -m conntrack --ctstate NEW --ctorigdstport 10100:15000 --ctdir ORIGINAL -j DROP"
+            iptables -C $R 2>/dev/null || iptables -I $R
+          done
+      register: edge_script
+
+    - name: Install the unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/mydocker-edge-firewall.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=MyDocker host firewall (no edge firewall)
+          Before=docker.service
+          After=network-pre.target
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart={{ script }}
+
+          [Install]
+          RequiredBy=docker.service
+      register: edge_unit
+
+    - name: Read the links between Docker and the unit
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ item }}/mydocker-edge-firewall.service"
+      loop:
+        - docker.service.requires
+        - docker.service.wants
+        - multi-user.target.wants
+      register: edge_links
+
+    # Decided on the links themselves, not only on a changed file, so a rerun repairs a run
+    # that stopped between the copy and this task, and replaces the links of an earlier
+    # version of this play. reenable rewrites the [Install] links to match this file; it does
+    # not stop or start anything.
+    - name: Link the unit to Docker
+      ansible.builtin.shell: systemctl daemon-reload && systemctl reenable mydocker-edge-firewall.service
+      when: >-
+        edge_unit.changed
+        or not edge_links.results[0].stat.exists
+        or edge_links.results[1].stat.exists
+        or edge_links.results[2].stat.exists
+
+    - name: Start the unit if it is not active (does not touch Docker)
+      ansible.builtin.systemd:
+        name: mydocker-edge-firewall.service
+        state: started
+
+    - name: Apply the rules now (does not touch Docker)
+      ansible.builtin.command: "{{ script }}"
+      changed_when: edge_script.changed or edge_unit.changed
