@@ -7,7 +7,10 @@ This section is for infrastructure engineers. It takes you from four empty virtu
 a first lab launched by a student, with TLS, shared storage and your own login, then covers
 day-to-day operation. Everything is installed by Ansible, from one inventory.
 
-The single-server installation for a teacher is a separate project, `mydocker-monolith`.
+The single-server installation for a teacher is in the
+[`monolith/`](https://github.com/CentraleSupelec/mydocker/tree/main/monolith) folder of the GitHub
+repository. Start with its
+[getting started guide](https://github.com/CentraleSupelec/mydocker/blob/main/monolith/docs/GETTING_STARTED.md).
 
 ## What you get
 
