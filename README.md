@@ -61,6 +61,8 @@ graph TB
 
 The documentation is available on our [Github project's page](https://centralesupelec.github.io/mydocker).
 
+To install MyDocker in production, follow the [production installation guide](https://centralesupelec.github.io/mydocker/install/).
+
 To edit the documentation, you can serve it localy : `docker run --rm -it -p 8000:8000 -v ${PWD}:/docs squidfunk/mkdocs-material`
 
 The Github's CI will deploy it once merged.
