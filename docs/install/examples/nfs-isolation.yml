@@ -1,0 +1,62 @@
+---
+# Keep lab containers away from the NFS server. Labs run untrusted code, and the export trusts
+# the swarm nodes as root. The rule sits in Docker's DOCKER-USER chain, so it filters only
+# traffic that containers send; the node's own NFS mount is not affected.
+# A systemd unit adds the rule at boot, before Docker starts. Docker requires the unit: if the
+# rule cannot be added, Docker does not start, so no lab runs without it. The unit never
+# removes the rule.
+# This play never restarts the unit: Docker requires it, so a unit restart would restart Docker
+# and stop every lab on the node.
+# Usage: ansible-playbook -i hosts --vault-password-file .vault-pass nfs-isolation.yml
+- name: Block lab containers from the NFS server
+  hosts: docker_swarm
+  become: true
+  vars:
+    nfs_server_address: "{{ docker_swarm_volume_fs_nfs_source.split(':')[0] }}"
+    rule: "DOCKER-USER -d {{ nfs_server_address }} -j DROP"
+  tasks:
+    - name: Install the unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/mydocker-nfs-isolation.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Block containers from the NFS server {{ nfs_server_address }}
+          Before=docker.service
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/sh -c 'iptables -N DOCKER-USER 2>/dev/null; iptables -C {{ rule }} 2>/dev/null || iptables -I {{ rule }}'
+
+          [Install]
+          RequiredBy=docker.service
+      register: isolation_unit
+
+    - name: Read the links between Docker and the unit
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/docker.service.{{ item }}/mydocker-nfs-isolation.service"
+      loop: [requires, wants]
+      register: isolation_links
+
+    # Decided on the links themselves, not only on a changed file, so a rerun repairs a run
+    # that stopped between the copy and this task. reenable rewrites the [Install] links to
+    # match this file; it does not stop or start anything.
+    - name: Link the unit to Docker
+      ansible.builtin.shell: systemctl daemon-reload && systemctl reenable mydocker-nfs-isolation.service
+      when: >-
+        isolation_unit.changed
+        or not isolation_links.results[0].stat.exists
+        or isolation_links.results[1].stat.exists
+
+    - name: Start the unit if it is not active (does not touch Docker)
+      ansible.builtin.systemd:
+        name: mydocker-nfs-isolation.service
+        state: started
+
+    - name: Add the rule now
+      ansible.builtin.shell: |
+        iptables -N DOCKER-USER 2>/dev/null || true
+        if iptables -C {{ rule }} 2>/dev/null; then echo present; else iptables -I {{ rule }} && echo added; fi
+      register: isolation_rule
+      changed_when: "'added' in isolation_rule.stdout"

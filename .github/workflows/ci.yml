@@ -6,6 +6,10 @@ on:
       - main
 permissions:
   contents: write
+# Two pushes seconds apart raced `gh-deploy --force` on 2026-10-01; queue deploys instead.
+concurrency:
+  group: gh-pages-deploy
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -21,5 +25,6 @@ jobs:
           path: .cache
           restore-keys: |
             mkdocs-material-
-      - run: pip install mkdocs-material
+      - run: pip install mkdocs-material==9.7.7
+      - run: mkdocs build --strict
       - run: mkdocs gh-deploy --force

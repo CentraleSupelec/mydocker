@@ -1,0 +1,29 @@
+---
+web_url: mydocker.example.org
+public_web_url: "{{ web_url }}"
+# Let's Encrypt account. The certificate is requested over HTTP-01: port 80 must be public.
+web_letsencrypt_email: ops@example.org
+
+web_pg_password: "{{ vault_web_pg_password }}"
+web_jwt_secret: "{{ vault_web_jwt_secret }}"
+web_back_private_key: "{{ vault_web_back_private_key }}"
+web_back_public_key: "{{ vault_web_back_public_key }}"
+
+# The role defaults log users into CentraleSupelec's CAS. Turn both off.
+cas_base_url: ~
+auto_login: ""
+
+# Keycloak-compatible OpenID Connect. The back checks the azp claim, so the audience is the
+# client id.
+oidc_issuer: https://sso.example.org/realms/mydocker
+oidc_audience: mydocker
+oidc_idps:
+  - title:
+      fr: "Connexion"
+      en: "Log in"
+
+# The default (true) needs OpenStack and a Terraform state for worker autoscaling.
+deployment_enabled: false
+
+# Storage preselected in the course form.
+default_storage_backend: NFS

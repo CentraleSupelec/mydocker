@@ -20,11 +20,21 @@ markdown_extensions:
   - attr_list
   - md_in_html
   - pymdownx.emoji:
-      emoji_index: !!python/name:materialx.emoji.twemoji
-      emoji_generator: !!python/name:materialx.emoji.to_svg
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
 
 nav:
   - "Présentation": "index.md"
   - "Simple pour l'enseignant": "user_guide.md"
   - "Simple pour l'étudiant": "student_xp.md"
   - "Autres ressources": "other_ressources.md"
+  - "Production installation (English)":
+      - "Overview": "install/index.md"
+      - "Architecture and limits": "install/architecture.md"
+      - "Prerequisites": "install/prerequisites.md"
+      - "Installation": "install/installation.md"
+      - "Configuration reference": "install/configuration.md"
+      - "Example inventory": "install/examples.md"
+      - "Operations": "install/operations.md"
+      - "Security": "install/security.md"
+      - "Not covered": "install/not-covered.md"

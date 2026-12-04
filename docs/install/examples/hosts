@@ -1,0 +1,25 @@
+# Reference inventory: one web node, one swarm manager, two swarm workers.
+# Replace the addresses with yours. Use addresses, not short host names: the
+# installation never relies on name resolution between the machines.
+web1 ansible_host=192.0.2.11
+manager1 ansible_host=192.0.2.10
+# caddy_server=true: the lab reverse proxy runs on this node.
+# labels: without shared-pool, no lab is ever scheduled on the node.
+worker1 ansible_host=192.0.2.21 caddy_server=true labels='["shared-pool"]'
+worker2 ansible_host=192.0.2.22 caddy_server=true labels='["shared-pool"]'
+
+[web]
+web1
+
+[docker_swarm_manager]
+manager1
+
+[docker_swarm_worker]
+worker1
+worker2
+
+# Carries group_vars/docker_swarm for the manager and the workers. nfs-isolation.yml and
+# edge-firewall.yml target it.
+[docker_swarm:children]
+docker_swarm_manager
+docker_swarm_worker

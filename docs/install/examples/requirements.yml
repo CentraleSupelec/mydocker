@@ -1,0 +1,15 @@
+---
+# Install with: ansible-galaxy install -r requirements.yml --force
+# Roles the swarm play uses.
+roles:
+  - src: nickjj.docker
+    version: "v2.4.0"
+  - src: geerlingguy.swap
+    version: "1.0.2"
+collections:
+  # 0.39.2 is the first release with all the fresh-host fixes (unzip, empty test credentials,
+  # thuv enabled at boot, lab certificate served before the first lab exists, lab certificate
+  # and key checked by the swarm play).
+  - name: https://github.com/CentraleSupelec/mydocker-ansible-collection.git
+    type: git
+    version: "0.39.2"

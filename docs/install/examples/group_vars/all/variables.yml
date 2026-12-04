@@ -1,0 +1,31 @@
+---
+# Secrets live in vault.yml and grpc-tls.yml, next to this file, encrypted with
+# ansible-vault. This file only references them.
+ansible_user: ubuntu
+# Only if Ansible must use a key other than your default SSH key or ssh-agent.
+# ansible_ssh_private_key_file: ~/.ssh/mydocker
+env: prod
+
+# Release versions. The reference installation ran these three together.
+back_version: 2.35.7
+front_version: 2.30.9
+docker_api_version: 2.20.4
+
+enable_ceph: false
+enable_datadog: false
+
+# Registry for image builds. Leave empty if you do not build images.
+registry_address: ~
+registry_username: ~
+registry_password: ~
+
+# SMTP relay. The back sends deployment error mails and external access links.
+smtp_server: smtp.example.org
+smtp_port: 587
+smtp_auth: "true"
+smtp_starttls: "true"
+smtp_username: mydocker@example.org
+smtp_password: "{{ vault_smtp_password }}"
+smtp_from: mydocker@example.org
+smtp_to:
+  - ops@example.org
