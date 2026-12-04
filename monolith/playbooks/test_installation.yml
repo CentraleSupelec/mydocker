@@ -1,0 +1,260 @@
+---
+- name: MyDocker monolith -- installation smoke tests
+  hosts: mydocker
+  become: true
+  vars:
+    install_check_dir: /tmp/install_check
+    log_timeout: 10s
+    cas_test_username: cassuser
+    # Read from cas_users, so changing cassuser's password does not break this test.
+    cas_test_password: >-
+      {{ cas_users | default([]) | select('match', '^' ~ (cas_test_username | regex_escape) ~ '::')
+         | map('regex_replace', '^[^:]*::', '') | first | default('Mellon') }}
+    cas_fqdn: "{{ cas_domain | default('mydocker-monolith-cas.example.org') }}"
+    app_fqdn: "{{ monolith_fqdn | default('mydocker-monolith-run.example.org') }}"
+    # docker-api/ in a monorepo checkout, mydockergoapp/ beside a standalone clone.
+    proto_monorepo: "{{ playbook_dir }}/../../docker-api/proto/containerService.proto"
+    proto_path: >-
+      {{ proto_monorepo if proto_monorepo is file
+         else playbook_dir ~ '/../../mydockergoapp/proto/containerService.proto' }}
+    expected_services:
+      - mydocker_docker-api
+      - mydocker_backend
+    # docker-api gRPC (:50000) is intentionally NOT host-published — it is reached
+    # overlay-internally at docker-api:50000 (plaintext, unauthenticated). Do not assert
+    # it as a host listening port; the overlay reachability check below covers it.
+    expected_ports:
+      - 80
+      - 443
+      - 8080
+    keystore_path: /certs/secret/cert/thekeystore
+    ca_path: /certs/secret/cert/ca.crt
+    keystore_pass: changeit
+
+  tasks:
+    # The SSO tasks below verify TLS against this bundle, so it has to exist even when this
+    # playbook is run on its own rather than as the last step of an install.
+    - name: Ensure the TLS probe CA bundle exists
+      ansible.builtin.include_tasks: tasks/tls_probe_bundle.yml
+
+    - name: Create install_check directory
+      file:
+        path: "{{ install_check_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Check docker binary
+      command: docker --version
+      register: docker_version
+      changed_when: false
+      failed_when: docker_version.rc != 0
+
+    - name: Save docker version to file
+      copy:
+        content: "{{ docker_version.stdout }}\n"
+        dest: "{{ install_check_dir }}/docker_version.txt"
+
+    - name: List docker services
+      command: "docker service ls --format '{% raw %}{{.Name}}{% endraw %}'"
+      register: docker_services
+      changed_when: false
+
+    - name: Save docker services list
+      copy:
+        content: "{{ docker_services.stdout }}\n"
+        dest: "{{ install_check_dir }}/docker_services.txt"
+
+    - name: Save service ps for expected services
+      shell: docker service ps --no-trunc {{ item }} > {{ install_check_dir }}/{{ item }}.ps 2>&1 || true
+      loop: "{{ expected_services }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Save last 200 lines of service logs for expected services (timed)
+      shell: timeout {{ log_timeout }} docker service logs --raw --no-trunc --tail 200 {{ item }} > {{ install_check_dir }}/{{ item }}.logs 2>&1 || true
+      loop: "{{ expected_services }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Save running containers (docker ps)
+      command: docker ps --no-trunc
+      register: docker_ps
+      changed_when: false
+
+    - name: Write docker ps output
+      copy:
+        content: "{{ docker_ps.stdout }}\n"
+        dest: "{{ install_check_dir }}/docker_ps.txt"
+
+    - name: Check listening TCP ports of interest
+      shell: ss -lnt | egrep '(:{{ expected_ports | join("|:") }})' || true
+      register: ports_out
+      changed_when: false
+
+    - name: Save ports list
+      copy:
+        dest: "{{ install_check_dir }}/ports.txt"
+        content: "{{ ports_out.stdout }}\n"
+
+    - name: Stat CA file
+      stat:
+        path: "{{ ca_path }}"
+      register: ca_stat
+
+    - name: Stat keystore file
+      stat:
+        path: "{{ keystore_path }}"
+      register: keystore_stat
+
+    - name: Check for containerService.proto on controller
+      stat:
+        path: "{{ proto_path }}"
+      delegate_to: localhost
+      become: false
+      register: proto_on_controller
+
+    # docker-api :50000 is plaintext + overlay-only, so there is no TLS to handshake there.
+    # Validate the deployed cert chain where TLS actually terminates: Caddy on :443, using
+    # the app FQDN as SNI so the wildcard/run cert is selected.
+    - name: Attempt TLS handshake to Caddy (:443) and validate cert chain
+      when: ca_stat.stat.exists
+      shell: |
+        set -o pipefail
+        openssl s_client -connect 127.0.0.1:443 -servername {{ app_fqdn }} -showcerts -CAfile {{ ca_path }} </dev/null 2>&1 | sed -n '1,200p'
+      register: openssl_out
+      changed_when: false
+      failed_when: false
+      args:
+        executable: /bin/bash
+
+    - name: Mark openssl_checked when openssl ran
+      set_fact:
+        openssl_checked: true
+      when: openssl_out is defined and (openssl_out.stdout is defined and (openssl_out.stdout | length) > 0)
+
+    - name: Save openssl output
+      copy:
+        dest: "{{ install_check_dir }}/openssl_s_client.txt"
+        content: |
+          CA present: {{ ca_stat.stat.exists }}
+          Keystore present: {{ keystore_stat.stat.exists }}
+          -----
+          {{ openssl_out.stdout | default('openssl not run; ca missing') }}
+
+    - name: Try to export client cert PEM from PKCS12 keystore (if present)
+      when: keystore_stat.stat.exists
+      shell: |
+        openssl pkcs12 -in {{ keystore_path }} -clcerts -nokeys -passin pass:{{ keystore_pass }} -nodes -out {{ install_check_dir }}/thekeystore_certs.pem 2>&1 || true
+        openssl pkcs12 -in {{ keystore_path }} -nocerts -nodes -passin pass:{{ keystore_pass }} -out {{ install_check_dir }}/thekeystore_key.pem 2>&1 || true
+      register: pkcs12_out
+      changed_when: false
+      failed_when: false
+
+    - name: Save pkcs12 export log
+      copy:
+        dest: "{{ install_check_dir }}/pkcs12_export.txt"
+        content: "{{ pkcs12_out.stdout | default('no-op') }}\n"
+
+    - name: Check if grpcurl exists
+      shell: |
+        if [ -x /usr/local/bin/grpcurl ]; then
+          echo /usr/local/bin/grpcurl
+        else
+          command -v grpcurl || true
+        fi
+      register: grpcurl_bin
+      changed_when: false
+      failed_when: false
+      args:
+        executable: /bin/bash
+
+    - name: Copy containerService.proto to target (if available on controller)
+      copy:
+        src: "{{ proto_path }}"
+        dest: /tmp/containerService.proto
+        mode: '0644'
+      when: proto_on_controller.stat.exists
+
+    # docker-api speaks plaintext h2c (no TLS, no reflection) and is published only on the
+    # caddy-overlay network. Probe it the way the backend actually reaches it: a throwaway
+    # grpcurl container ON the overlay, plaintext, against docker-api:50000. A successful
+    # `list` (proto supplied) or a gRPC-level error both prove reachability; a dial failure
+    # proves the service is down. No host port, no certs involved.
+    - name: Attempt overlay-internal gRPC reachability (grpcurl, plaintext)
+      shell: |
+        PROTO_FLAG=""
+        MOUNT=""
+        if [ -f /tmp/containerService.proto ]; then
+          PROTO_FLAG="-proto containerService.proto -import-path /mnt"
+          MOUNT="-v /tmp/containerService.proto:/mnt/containerService.proto:ro"
+        fi
+        docker run --rm --network caddy-overlay $MOUNT \
+          fullstorydev/grpcurl:latest \
+          -plaintext $PROTO_FLAG docker-api:50000 list 2>&1 || true
+      register: grpcurl_out
+      changed_when: false
+      failed_when: false
+      args:
+        executable: /bin/bash
+
+    - name: Save grpcurl output
+      copy:
+        dest: "{{ install_check_dir }}/grpcurl_out.txt"
+        content: "{{ grpcurl_out.stdout | default('grpcurl not run or not installed') }}\n"
+
+    - name: Try HTTP(S) reachable checks for frontend
+      shell: |
+        curl -k -s -o /dev/null -w "%{http_code}" \
+          --resolve {{ app_fqdn }}:443:127.0.0.1 \
+          https://{{ app_fqdn }}/ || true
+      register: frontend_https_code
+      changed_when: false
+      failed_when: false
+
+    - name: Save frontend check
+      copy:
+        dest: "{{ install_check_dir }}/frontend_check.txt"
+        content: "https_code: {{ frontend_https_code.stdout | default('n/a') }}\n"
+
+    - name: Assert the front page is actually served
+      # This probe used to record its status code and move on, so an install could finish
+      # green with the site answering 502. That is not hypothetical: on 2026-09-16 a first
+      # install ended with the frontend service removed, every play reporting failed=0, and
+      # the front page down. The SSO assert below does not cover this, by design: it checks
+      # the CAS-to-backend token exchange, which succeeds whether or not the frontend exists.
+      #
+      # 502 means Caddy is up and the frontend is not. 000 means nothing answered at all.
+      ansible.builtin.assert:
+        that:
+          - frontend_https_code.stdout is match('^[23][0-9][0-9]$')
+        fail_msg: >-
+          The front page answered HTTP {{ frontend_https_code.stdout | default('nothing') }}.
+          The install is NOT usable. Check `docker service ls` for mydocker_frontend: 502
+          means Caddy is running and the frontend service is missing or unhealthy.
+        success_msg: >-
+          Front page answered HTTP {{ frontend_https_code.stdout }}
+
+    - name: Run end-to-end SSO smoke tasks
+      ansible.builtin.include_tasks: tasks/test_sso_flow_tasks.yml
+
+    - name: Produce summary file
+      copy:
+        dest: "{{ install_check_dir }}/summary.txt"
+        content: |
+          MyDocker monolith installation smoke test summary
+          ------------------------------------------------
+          docker_version: {{ docker_version.stdout | default('unknown') }}
+          docker_services: {{ docker_services.stdout_lines | length }} services listed
+          expected_services: {{ expected_services }}
+          ca_present: {{ ca_stat.stat.exists }}
+          keystore_present: {{ keystore_stat.stat.exists }}
+          openssl_checked: {{ openssl_checked | default(False) }}
+          grpcurl_available: {{ grpcurl_bin.rc == 0 }}
+          frontend_https_status: {{ frontend_https_code.stdout | default('n/a') }}
+          sso_smoke_http_code: {{ sso_smoke_http_code | default('n/a') }}
+          sso_smoke_ok: {{ sso_smoke_ok | default(False) }}
+          logs_and_ps_dir: {{ install_check_dir }}
+
+    - name: Show summary path
+      debug:
+        msg: "Installation check files are on the target host at {{ install_check_dir }} (summary: {{ install_check_dir }}/summary.txt)"

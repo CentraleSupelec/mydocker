@@ -1,0 +1,95 @@
+---
+# playbooks/validate_priming.yml
+# Validate that priming results are functional: registry login, Keycloak admin token,
+# CAS endpoint reachability, and backend user existence.
+
+- name: Validate priming (registry, Keycloak, CAS, backend)
+  hosts: mydocker
+  become: yes
+  gather_facts: false
+
+  tasks:
+    - name: Show validation variables (non-sensitive)
+      debug:
+        msg: |
+          Validating with: registry={{ registry_address | default('unset') }}
+          keycloak={{ keycloak_api_base | default('unset') }}
+          cas_api_url={{ cas_api_url | default('unset') }}
+          back_admin_username={{ back_admin_username | default('unset') }}
+
+    - name: Validate registry login (module then fallback)
+      block:
+        - name: Try docker login via community.docker.docker_login
+          community.docker.docker_login:
+            registry_url: "{{ registry_address }}"
+            username: "{{ registry_username }}"
+            password: "{{ registry_password }}"
+          register: registry_login
+      rescue:
+        - name: "Fallback: docker login via shell"
+          shell: |
+            echo "{{ registry_password }}" | docker login {{ registry_address }} --username {{ registry_username }} --password-stdin
+          register: registry_login
+      when: registry_address is defined and registry_username is defined and registry_username != '' and registry_password is defined and registry_password != ''
+
+    - name: Fail if registry login failed
+      fail:
+        msg: "Registry login to {{ registry_address }} failed: {{ registry_login }}"
+      when: registry_login is defined and ((registry_login.failed | default(false)) or (registry_login.rc is defined and registry_login.rc != 0))
+
+    - name: Obtain Keycloak admin token
+      ansible.builtin.uri:
+        url: "{{ keycloak_api_base }}/realms/{{ keycloak_realm | default('master') }}/protocol/openid-connect/token"
+        method: POST
+        headers:
+          Content-Type: "application/x-www-form-urlencoded"
+        body: "grant_type=password&username={{ keycloak_admin_user }}&password={{ keycloak_admin_password }}&client_id=admin-cli"
+        body_format: form-urlencoded
+        return_content: yes
+        status_code: [200,400,401]
+        validate_certs: no
+      register: kc_token
+      when: keycloak_api_base is defined and keycloak_api_base != '' and keycloak_admin_user is defined and keycloak_admin_user != '' and keycloak_admin_password is defined and keycloak_admin_password != ''
+
+    - name: Fail if Keycloak admin token not returned
+      fail:
+        msg: "Keycloak admin login failed or no access_token returned: {{ kc_token }}"
+      when: kc_token is defined and not (kc_token.skipped | default(False)) and (kc_token.json is not defined or (kc_token.json.access_token is not defined))
+
+    - name: Check CAS endpoint reachability
+      ansible.builtin.uri:
+        url: "{{ cas_api_url }}"
+        method: GET
+        return_content: no
+        status_code: [200,201,202,204,401]
+        validate_certs: no
+      register: cas_check
+      when: cas_api_url is defined and cas_api_url != ''
+
+    - name: Fail if CAS endpoint not reachable
+      fail:
+        msg: "CAS endpoint {{ cas_api_url }} not reachable: {{ cas_check.status | default('no-status') }}"
+      when: cas_api_url is defined and cas_api_url != '' and (cas_check is not defined or (cas_check.status is defined and cas_check.status >= 400))
+
+    - name: Check backend user existence in Postgres
+      block:
+        - name: Find Postgres container
+          shell: docker ps --filter name=postgres -q | head -n1
+          register: pg_container
+        - name: Query backend user id
+          shell: docker exec "{{ pg_container.stdout }}" psql -U thuv -tAc "SELECT id FROM users WHERE username='{{ back_admin_username }}';"
+          register: back_user_check
+      when: create_back_admin | default(false) | bool
+
+    - name: Fail if backend user not found
+      fail:
+        msg: "Backend user {{ back_admin_username }} not present in database (output: {{ back_user_check.stdout | default('') }})"
+      when: create_back_admin | default(false) | bool and (back_user_check is defined and not (back_user_check.skipped | default(false)) and (back_user_check.stdout | default('') | trim == ''))
+
+    - name: Validation summary
+      debug:
+        msg: |
+          Validation completed. Registry login: {{ 'ok' if (registry_login is defined and not (registry_login.failed | default(false)) and (registry_login.rc is not defined or registry_login.rc == 0)) else 'skipped/failed' }}
+          Keycloak admin token: {{ 'ok' if (kc_token is defined and kc_token.json is defined and kc_token.json.access_token is defined) else 'skipped/failed' }}
+          CAS reachable: {{ cas_check.status | default('skipped') }}
+          Backend user present: {{ (back_user_check.stdout | default('') | trim) | default('skipped') }}

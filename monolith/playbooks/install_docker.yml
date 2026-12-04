@@ -1,0 +1,66 @@
+---
+- name: install Docker CE
+  hosts: mydocker
+  become: true
+  tasks:
+    - name: remove old docker packages
+      apt:
+        name:
+          - docker
+          - docker-engine
+          - docker.io
+          - containerd
+          - runc
+        state: absent
+        purge: yes
+
+    - name: add Docker GPG key
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+
+    - name: add Docker apt repository
+      apt_repository:
+        repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu jammy stable
+        state: present
+
+    - name: install docker packages
+      # state: present (not latest) — do not silently upgrade Docker on every re-run; that
+      # made the installed engine version non-reproducible. For a fully pinned engine, set an
+      # explicit apt version per package (e.g. docker-ce=5:24.0.9-1~ubuntu.22.04~jammy) — left
+      # as a follow-on since the exact string is repo/release-specific. See REMAINING_WORK §E-3e.
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - qemu-user-static
+        state: present
+        update_cache: yes
+
+    - name: register qemu-user-static for multiarch support
+      shell: |
+        docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
+
+    - name: add configured docker_user to docker group
+      user:
+        name: "{{ docker_user }}"
+        groups: docker
+        append: yes
+
+    - name: also add the default ubuntu user to docker group
+      user:
+        name: ubuntu
+        groups: docker
+        append: yes
+      ignore_errors: true
+
+    - name: label this swarm node with its real architecture
+      # Was hardcoded to arm64, which is wrong on every x86_64 host and was set that way on
+      # an OVH VM on 2026-09-16. Nothing reads this label today, in either repo, so the cost
+      # was zero and the trap was future: the first placement constraint written against it
+      # would have sent work to a node that lies about what it is.
+      ansible.builtin.shell: |
+        docker node update --label-add platform={{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }} "$(hostname)" || true
+      changed_when: true
+      become: true

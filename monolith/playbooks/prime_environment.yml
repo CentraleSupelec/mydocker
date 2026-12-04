@@ -1,0 +1,44 @@
+---
+# Umbrella priming playbook: keep CAS health check and orchestrate focused priming playbooks.
+# This file normalises variable names for backward compatibility with existing vault vars
+# and then imports the specialised priming playbooks.
+
+- name: Prime MyDocker monolith environment (CAS health check)
+  hosts: mydocker
+  become: true
+
+  vars:
+    # Normalize variables (support existing vault-backed names and legacy locals)
+    cas_admin_username: "{{ vault_cas_admin_user | default(cas_admin_user | default('admin')) }}"
+    cas_admin_password: "{{ vault_cas_admin_pass | default(cas_admin_pass | default('secret')) }}"
+
+
+    harbor_admin_user: "{{ vault_harbor_admin | default(harbor_admin | default(harbor_admin_user | default('admin'))) }}"
+    harbor_admin_password: "{{ vault_harbor_pass | default(harbor_pass | default(harbor_admin_password | default('secret'))) }}"
+
+    # Registry / Caddy defaults (can be overridden in inventory/group_vars)
+    registry_address: "{{ registry_address | default('localhost') }}"
+    registry_username: "{{ registry_username | default(omit) }}"
+    registry_password: "{{ registry_password | default(omit) }}"
+
+    certificate_path: "/certs/secret/cert"
+    caddy_copy_to_certificate_path: "{{ caddy_copy_to_certificate_path | default(false) }}"
+
+  tasks:
+    - name: Wait for CAS to be healthy
+      uri:
+        url: "https://{{ fqdn | default('localhost') }}:{{ cas_https_port }}/cas/ping"
+        validate_certs: no
+      register: cas_ping
+      retries: 12
+      delay: 5
+      until: cas_ping.status == 200
+      when: not (skip_cas_check | default(false))
+
+    - name: CAS readiness note
+      debug:
+        msg: "CAS reachable or skipped: {{ ((cas_ping is defined and cas_ping.status is defined and cas_ping.status == 200) or (skip_cas_check | default(false))) }}"
+
+# Import focused priming playbooks (running sequentially)
+- import_playbook: prime_cas_keycloak_back.yml
+- import_playbook: prime_harbor_and_caddy.yml

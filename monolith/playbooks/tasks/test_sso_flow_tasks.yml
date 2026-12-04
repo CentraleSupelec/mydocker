@@ -1,0 +1,235 @@
+---
+- name: Ensure SSO artifact directory exists
+  ansible.builtin.file:
+    path: "{{ install_check_dir }}"
+    state: directory
+    mode: '0755'
+
+
+# The test password is the teacher's own now (read from cas_users), so it goes through a
+# root-only file: not templated into the script, not in `environment:` (Ansible writes that
+# into the command it runs) and not on a curl command line (all of these show in `ps`).
+# The file lives in a fresh private directory, not in install_check_dir: that path is fixed,
+# so another local user could create the file first and own what root writes into it, and
+# `make diagnose` collects install_check_dir for the teacher to send.
+- name: Make a private directory for the CAS test password
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: .sso-test
+  register: cas_test_scratch
+  # Under --check, tempfile is skipped and registers no path; the tasks below guard on that.
+  when: not ansible_check_mode
+
+- name: Write the CAS test password where only root can read it
+  ansible.builtin.copy:
+    content: "{{ cas_test_password }}"
+    dest: "{{ cas_test_scratch.path }}/password"
+    mode: "0600"
+  no_log: true
+  when: cas_test_scratch.path is defined
+
+- name: Request CAS TGT
+  environment:
+    CAS_TEST_PWFILE: "{{ cas_test_scratch.path | default('') }}/password"
+  ansible.builtin.shell: |
+    set -o pipefail
+    primary_url="{{ cas_tgt_primary_url | default('https://' ~ cas_fqdn ~ '/cas/v1/tickets') }}"
+    fallback_url="{{ cas_tgt_fallback_url | default('http://127.0.0.1:3080/cas/v1/tickets') }}"
+    used_url=""
+    : > "{{ install_check_dir }}/cas_tgt_error.txt"
+    for tgt_url in "$primary_url" "$fallback_url"; do
+      curl --insecure --silent --show-error \
+        --resolve "{{ cas_fqdn }}:443:127.0.0.1" \
+        --dump-header "{{ install_check_dir }}/cas_tgt_headers.txt" \
+        --output "{{ install_check_dir }}/cas_tgt_body.txt" \
+        --request POST \
+        --data-urlencode "username={{ cas_test_username }}" \
+        --data-urlencode "password@$CAS_TEST_PWFILE" \
+        "$tgt_url" >/dev/null 2>>"{{ install_check_dir }}/cas_tgt_error.txt" || true
+      if awk 'BEGIN{IGNORECASE=1} /^Location:/{found=1} END{exit !found}' "{{ install_check_dir }}/cas_tgt_headers.txt"; then
+        used_url="$tgt_url"
+        break
+      fi
+    done
+
+    # Fallback: request TGT from inside CAS container network namespace
+    if [ -z "$used_url" ]; then
+      CAS_CID=$(docker ps --filter name=mydocker_cas -q | head -n1 || true)
+      if [ -z "$CAS_CID" ]; then
+        CAS_CID=$(docker ps --filter label=com.docker.swarm.service.name=mydocker_cas -q | head -n1 || true)
+      fi
+      if [ -z "$CAS_CID" ]; then
+        CAS_CID=$(docker ps --filter name=cas -q | head -n1 || true)
+      fi
+      if [ -n "$CAS_CID" ]; then
+        # The password goes in on stdin (`password@-`), not as an argument of docker or curl.
+        docker run -i --rm --network "container:$CAS_CID" curlimages/curl:8.4.0 \
+          -s -i -X POST \
+          --data-urlencode "username={{ cas_test_username }}" \
+          --data-urlencode "password@-" < "$CAS_TEST_PWFILE" \
+          "http://localhost:8080/cas/v1/tickets" > "{{ install_check_dir }}/cas_tgt_container_resp.txt" 2>>"{{ install_check_dir }}/cas_tgt_error.txt" || true
+        sed -n '1,/^\r\?$/p' "{{ install_check_dir }}/cas_tgt_container_resp.txt" > "{{ install_check_dir }}/cas_tgt_headers.txt" || true
+        sed -n '/^\r\?$/,$p' "{{ install_check_dir }}/cas_tgt_container_resp.txt" > "{{ install_check_dir }}/cas_tgt_body.txt" || true
+        if awk 'BEGIN{IGNORECASE=1} /^Location:/{found=1} END{exit !found}' "{{ install_check_dir }}/cas_tgt_headers.txt"; then
+          used_url="container:cas:8080"
+        fi
+      fi
+    fi
+
+    echo "$used_url" > "{{ install_check_dir }}/cas_tgt_endpoint_used.txt"
+    if [ -n "$used_url" ]; then
+      echo "CAS_TGT_OK"
+    else
+      echo "CAS_TGT_FAILED"
+      exit 35
+    fi
+  register: cas_tgt_req
+  changed_when: false
+  failed_when: false
+  args:
+    executable: /bin/bash
+
+# The TGT task above never fails, so this always runs.
+- name: Remove the CAS test password directory
+  ansible.builtin.file:
+    path: "{{ cas_test_scratch.path }}"
+    state: absent
+  when: cas_test_scratch.path is defined
+
+- name: Extract CAS TGT location URL from headers
+  ansible.builtin.shell: |
+    awk 'BEGIN{IGNORECASE=1} /^Location:/{print $2}' "{{ install_check_dir }}/cas_tgt_headers.txt" | tr -d '\r\n'
+  register: cas_tgt_location
+  changed_when: false
+  failed_when: false
+
+- name: Read CAS TGT endpoint used
+  ansible.builtin.shell: |
+    cat "{{ install_check_dir }}/cas_tgt_endpoint_used.txt" 2>/dev/null || true
+  register: cas_tgt_endpoint_used
+  changed_when: false
+  failed_when: false
+
+- name: Request CAS service ticket for loginAccept
+  ansible.builtin.shell: |
+    if [ -n "{{ cas_tgt_location.stdout | trim }}" ]; then
+      if echo "{{ cas_tgt_endpoint_used.stdout | trim }}" | grep -q '^container:'; then
+        CAS_CID=$(docker ps --filter name=mydocker_cas -q | head -n1 || true)
+        if [ -z "$CAS_CID" ]; then
+          CAS_CID=$(docker ps --filter label=com.docker.swarm.service.name=mydocker_cas -q | head -n1 || true)
+        fi
+        if [ -z "$CAS_CID" ]; then
+          CAS_CID=$(docker ps --filter name=cas -q | head -n1 || true)
+        fi
+        if [ -n "$CAS_CID" ]; then
+          docker run --rm --network "container:$CAS_CID" curlimages/curl:8.4.0 \
+            -s --show-error --request POST \
+            --data-urlencode "service=https://{{ app_fqdn }}/loginAccept" \
+            "{{ cas_tgt_location.stdout | trim }}"
+        fi
+      else
+        curl --insecure --silent --show-error --request POST \
+          --resolve "{{ cas_fqdn }}:443:127.0.0.1" \
+          --data-urlencode "service=https://{{ app_fqdn }}/loginAccept" \
+          "{{ cas_tgt_location.stdout | trim }}"
+      fi
+    fi
+  register: cas_st_req
+  changed_when: false
+  failed_when: false
+
+- name: Save CAS service ticket
+  ansible.builtin.copy:
+    dest: "{{ install_check_dir }}/cas_service_ticket.txt"
+    content: "{{ cas_st_req.stdout | trim }}\n"
+
+# Route check only, and deliberately not the gate. Caddy rewrites any extension-less path
+# to / so the Angular router can resolve it client-side, which means /loginAccept answers
+# 200 with index.html for ANY ticket - valid, expired or invented. A 200 here proves the
+# frontend is being served; it proves nothing about authentication. Asserting on it (as
+# this file used to) made the smoke test unable to fail for the reason it exists.
+#
+# It does not consume the ticket either: the dev server never calls CAS, so the exchange
+# below still has a fresh single-use ticket to spend.
+- name: Present service ticket to frontend loginAccept (route check)
+  ansible.builtin.shell: |
+    if [ -n "{{ cas_st_req.stdout | trim }}" ]; then
+      curl --insecure --silent --show-error --location --max-redirs 5 \
+        --resolve "{{ app_fqdn }}:443:127.0.0.1" \
+        --output "{{ install_check_dir }}/login_accept_body.txt" \
+        --write-out "%{http_code}" \
+        "https://{{ app_fqdn }}/loginAccept?ticket={{ cas_st_req.stdout | trim }}"
+    else
+      echo "000"
+    fi
+  register: login_accept_code
+  changed_when: false
+  failed_when: false
+
+# The actual gate. This is the hop the browser makes after the router loads: the ticket is
+# handed to the backend, which validates it against CAS and returns a signed token. It
+# exercises Caddy, the frontend route, the backend, the backend-to-CAS call and the ticket
+# itself, and unlike the status code above it cannot succeed by accident.
+#
+# On a validation failure the backend answers HTTP 200 with a PLAIN-TEXT error body ("An
+# error occured during ticket verification ... :("), so a status-code or non-empty test
+# would read that as success. A token is three base64url segments, header first, so it
+# always starts "eyJ" and carries two dots. Shape-check that.
+- name: Exchange the service ticket for an application token
+  # `cmd:` rather than free-form, for the same reason as the probe-bundle task: free-form
+  # shell strings are run through Ansible's argument splitter, which aborts the play on an
+  # odd quote character anywhere in the script.
+  ansible.builtin.shell:
+    cmd: |
+      set -uo pipefail
+      ST="{{ cas_st_req.stdout | trim }}"
+      case "$ST" in
+        ST-*) ;;
+        *) echo "NO_ST: CAS issued no service ticket"; exit 11 ;;
+      esac
+      curl -sS --cacert "{{ certificate_path }}/probe-ca.pem" \
+        --resolve "{{ app_fqdn }}:443:127.0.0.1" \
+        -G --data-urlencode "serviceURL=https://{{ app_fqdn }}/loginAccept" \
+        "https://{{ app_fqdn }}/api/auth/cas/$ST"
+    executable: /bin/bash
+  register: sso_token
+  changed_when: false
+  failed_when: false
+
+- name: Set SSO smoke status facts
+  ansible.builtin.set_fact:
+    sso_smoke_http_code: "{{ login_accept_code.stdout | trim }}"
+    sso_smoke_route_ok: "{{ (login_accept_code.stdout | trim) in ['200', '301', '302', '303'] }}"
+    sso_smoke_token: "{{ (sso_token.stdout | default('')) | trim }}"
+    sso_smoke_ok: "{{ ((sso_token.stdout | default('')) | trim) is match('^eyJ[^.]+\\.[^.]+\\.') }}"
+
+- name: Save SSO smoke summary
+  ansible.builtin.copy:
+    dest: "{{ install_check_dir }}/sso_smoke_summary.txt"
+    content: |
+      cas_tgt_request_rc: {{ cas_tgt_req.rc | default('n/a') }}
+      cas_tgt_endpoint_used: {{ cas_tgt_endpoint_used.stdout | trim | default('') }}
+      cas_tgt_location: {{ cas_tgt_location.stdout | trim | default('') }}
+      cas_st_present: {{ (cas_st_req.stdout | trim).startswith('ST-') }}
+      login_accept_http_code: {{ sso_smoke_http_code }}   (route check only)
+      route_ok: {{ sso_smoke_route_ok }}
+      token_returned: {{ sso_smoke_ok }}
+      token_or_error: {{ sso_smoke_token[:200] }}
+      sso_smoke_ok: {{ sso_smoke_ok }}
+
+- name: Assert SSO smoke test succeeded
+  # Asserts on the token, not on the HTTP status of the route. Both are reported above so
+  # a failure is diagnosable: route_ok true with token_returned false means the site is up
+  # and ticket validation is broken, which is a completely different problem from the site
+  # not answering at all.
+  ansible.builtin.assert:
+    that:
+      - sso_smoke_ok | bool
+    fail_msg: >-
+      SSO smoke test FAILED: the backend returned no application token for a valid CAS
+      service ticket. Route check was HTTP {{ sso_smoke_http_code }}; the backend answered
+      "{{ sso_smoke_token[:200] }}". See {{ install_check_dir }}/sso_smoke_summary.txt and
+      login_accept_body.txt
+    success_msg: >-
+      SSO smoke test passed: CAS login returned a service ticket and the backend exchanged
+      it for an application token (route check HTTP {{ sso_smoke_http_code }})

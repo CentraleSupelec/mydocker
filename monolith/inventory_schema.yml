@@ -1,0 +1,46 @@
+---
+# schema of inventory/group vars used by monolith
+
+variables:
+  docker_version:
+    type: string
+    default: "24.0"
+  harbor_http_port:
+    type: integer
+    default: 2080
+  harbor_https_port:
+    type: integer
+    default: 2443
+  cas_http_port:
+    type: integer
+    default: 3080
+  cas_https_port:
+    type: integer
+    default: 3443
+  keycloak_http_port:
+    type: integer
+    default: 8080
+  keycloak_https_port:
+    type: integer
+    default: 8443
+  postgres_password:
+    type: string
+    default: "mydockerpass"
+  postgres_db:
+    type: string
+    default: "mydocker"
+  certificate_path:
+    type: string
+    default: "/certs/secret/cert"
+  enable_keycloak:
+    type: boolean
+    default: false
+  monolithic:
+    type: boolean
+    default: true
+  mydocker_repo_url:
+    type: string
+    default: "https://github.com/centralesupelec/mydocker.git"
+  mydocker_branch:
+    type: string
+    default: "main"

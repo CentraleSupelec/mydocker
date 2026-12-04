@@ -1,0 +1,1536 @@
+---
+- name: deploy MyDocker stack
+  hosts: mydocker
+  become: true
+  # Site identity/versions auto-load from inventory/group_vars/all.yml at inventory
+  # precedence (overridable). No vars_files — it would clobber inventory overrides.
+  vars:
+    # NOT /tmp: Ubuntu clears it on boot, and this is the one file needed to put the stack
+    # back after a host loses services to a reboot. Measured 2026-09-16, when three services
+    # were deleted at boot and the file to redeploy them from had been wiped by the same boot.
+    stack_file: /var/lib/mydocker/stack.yml
+    # JDK truststore plus the install's own CA, mounted into the backend when the
+    # certificate is self-signed. Same directory as the stack file, so it survives a reboot.
+    backend_truststore: /var/lib/mydocker/truststore.p12
+    # Host folder for the build contexts the backend stores at its context_save_path
+    # (/opt/contexts/ in the image). Without it the backend cannot save an uploaded context
+    # zip, still answers 200, and the Kaniko build then fails on its first COPY.
+    backend_contexts_path: /var/lib/mydocker/contexts
+    # image/version configuration (override via inventory/group_vars)
+    # Use resolved_* names to avoid self-referential recursion when defaults are used
+    # Force backend image to be built on the remote host and used locally by the stack.
+    # This avoids pulling a pre-built backend image from a registry and ensures the
+    # playbook produces the image on the target (same approach as docker-api).
+    resolved_back_image: "mydockerback:{{ back_version | default('latest') }}"
+    resolved_front_image: "{{ front_image | default('newdockerfront:' ~ (front_version | default('latest'))) }}"
+    resolved_docker_api_image: "{{ docker_api_image | default('docker-api:' ~ (docker_api_version | default('latest'))) }}"
+    resolved_harbor_image: "{{ harbor_image | default('goharbor/harbor-core:' ~ (harbor_core_version | default('latest'))) }}"
+    # caddy_image may be defined in inventory; provide a resolved name
+    resolved_caddy_image: "{{ caddy_image | default('centralesupelec/caddy-docker-proxy:' ~ caddy_version) }}"
+    # Volume plugin image. The full-reference override is `volume_plugin_image`; the
+    # usual knob is mydockervolume_version.
+    #
+    # This deliberately does NOT read `docker_swarm_volume_plugin`, which is the name the
+    # collection role expects. Referencing it here and then passing this value back in as
+    # that same role variable is a circular definition: Ansible resolves the role var,
+    # which expands to this expression, which resolves the role var again, and the play
+    # dies with "Recursive loop detected in template".
+    resolved_docker_swarm_volume_plugin: "{{ volume_plugin_image | default('centralesupelec/mydockervolume:' ~ (mydockervolume_version | default('latest'))) }}"
+    # Postgres service user created by the official image in the stack
+    postgres_user: "thuv"
+  tasks:
+    - name: refuse to render an OIDC front end with no Keycloak to log in to
+      # front-config.js.j2 emits oidc_authority and the sign-in page offers the Keycloak button
+      # whenever auth_mode is oidc, entirely independently of enable_keycloak. Set one without
+      # the other and the install looks finished: the front renders, Caddy answers, and the
+      # login button leads to a host that was never deployed. Fail here, where the two settings
+      # are first read together, rather than in a browser on somebody's first day.
+      ansible.builtin.assert:
+        that:
+          - not (auth_mode == 'oidc' and not (enable_keycloak | bool))
+        fail_msg: >-
+          auth_mode is oidc but enable_keycloak is false, so nothing would serve
+          https://{{ keycloak_domain }}. Set ENABLE_KEYCLOAK=true in .env, or leave auth_mode
+          as cas.
+
+    - name: refuse staging certificates under OIDC
+      # The install CA goes into the backend truststore only when Let's Encrypt is off, so the
+      # JVM does not trust a staging certificate and the OIDC discovery call fails at startup.
+      # This used to be a warning further down, and a blind install followed it into a backend
+      # at 0/1 and a failed deploy 40 minutes later. First task, so nothing is built before it.
+      ansible.builtin.fail:
+        msg: >-
+          letsencrypt_staging is true while auth_mode is oidc. The backend does not trust
+          staging certificates and will not start. Set LETSENCRYPT_STAGING=false in .env.
+      when:
+        - use_letsencrypt | bool
+        - letsencrypt_staging | bool
+        - auth_mode == 'oidc'
+
+    # A host whose docker-api was staged (prestage_docker_api.yml) must not reach the clone below
+    # by accident. The clone updates /tmp/mydocker with force, which resets tracked files but keeps
+    # untracked ones, so a plain run would build the June tree with the staged ref's added files
+    # still in it. Measured 2026-09-29. The staged flow resumes past the clone and never runs these.
+    - name: look for a record that this host runs a staged docker-api (before the clone)
+      ansible.builtin.stat:
+        path: /var/lib/mydocker/docker-api-source.sha
+      register: docker_api_staged_record_early
+
+    - name: refuse to clone over a staged docker-api
+      # The record is kept until the upstream docker-api is verified running, at the end of this
+      # play: if the clone or a build fails first, the staged service is still what runs, and the
+      # record is what makes the next plain run refuse again.
+      ansible.builtin.assert:
+        that:
+          - not docker_api_staged_record_early.stat.exists
+        fail_msg: >-
+          This host runs a staged docker-api, and this run would replace it with the upstream
+          checkout, which is months behind. Nothing has been changed yet. To keep the staged code,
+          resume instead with START_AT_TASK="patch backend entrypoint for production run" (stage
+          again first if /tmp/mydocker is gone, for example after a reboot). To go back to upstream
+          on purpose, pass -e allow_unstaged_docker_api=true.
+      when: not (allow_unstaged_docker_api | default(false) | bool)
+
+    - name: discard any earlier upstream-build receipt before returning to upstream
+      # The receipt must come from this run's build, never from an older one.
+      ansible.builtin.file:
+        path: /var/lib/mydocker/docker-api-upstream-build
+        state: absent
+      when: allow_unstaged_docker_api | default(false) | bool
+
+    - name: look for an existing checkout
+      ansible.builtin.stat:
+        path: /tmp/mydocker/.git
+      register: mydocker_checkout
+
+    - name: remove files the clone would keep
+      # The forced update below leaves untracked and ignored files in place: a staged tree's extra
+      # files and its marker, build output, anything left by an interrupted run. Remove them so the
+      # build sees exactly the pinned commit. The LTI key pair is the exception: the back-end build
+      # generates it here once, and removing it would rotate the tool's key on every deploy.
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - /tmp/mydocker
+          - clean
+          - -ffdx
+          - -e
+          - /back/src/main/resources/private_key.pem
+          - -e
+          - /back/src/main/resources/public_key.pem
+      register: mydocker_clean
+      changed_when: mydocker_clean.stdout | length > 0
+      # default: a run started at this task has no stat result; skip the clean, and the check right
+      # after the clone refuses that run with an explanation instead of an undefined-variable error.
+      when: mydocker_checkout.stat.exists | default(false)
+
+    - name: clone or update MyDocker repo
+      # Pin to mydocker_commit when set (reproducible); else float on mydocker_branch.
+      git:
+        repo: "{{ mydocker_repo_url }}"
+        dest: /tmp/mydocker
+        version: "{{ mydocker_commit | default(mydocker_branch, true) }}"
+        force: yes
+        update: yes
+      # GIT_TERMINAL_PROMPT is the load-bearing one. GitHub intermittently answers an
+      # anonymous fetch with "HTTP 401 + www-authenticate: Basic realm=GitHub" even for a
+      # public repository. Git then tries to prompt for a username, and under Ansible there
+      # is no terminal, so it blocks on that prompt indefinitely: the install sits silent
+      # with the fetch at 0% CPU and load average 0.00, indistinguishable from a slow clone.
+      # Seen twice in a row on the same host, while running the identical fetch by hand
+      # with prompting disabled succeeded in under a second. With prompting off, a 401
+      # becomes an immediate error instead, and the retries below ride out the transient.
+      #
+      # The low-speed pair covers the different case of a transfer that starts and then
+      # stalls; it cannot help with the prompt hang, because no transfer is in progress.
+      # Env vars rather than git config so nothing is left behind on the host.
+      environment:
+        GIT_TERMINAL_PROMPT: "0"
+        GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+        GIT_HTTP_LOW_SPEED_TIME: "60"
+      register: mydocker_source
+      retries: 3
+      delay: 15
+      until: mydocker_source is succeeded
+
+    - name: look for a record that this host runs a staged docker-api (after the clone)
+      ansible.builtin.stat:
+        path: /var/lib/mydocker/docker-api-source.sha
+      register: docker_api_staged_record_after_clone
+
+    - name: invalidate the staging marker of a checkout this clone has mixed
+      # The refusal below stops this run, but the checkout it leaves is the upstream tree with the
+      # staged extras, and the marker survived the clone. Left in place, the marker would let a
+      # later resume past the clone pass the older check further down and build that mixed tree.
+      # Without it, the record stays and every later run refuses until a restage or an allowed
+      # return from the top.
+      ansible.builtin.file:
+        path: /tmp/mydocker/.docker-api-staged
+        state: absent
+      when:
+        - docker_api_staged_record_after_clone.stat.exists
+        - docker_api_staged_record_early is not defined
+
+    - name: refuse a run that cloned over a staged host without the pre-clone checks
+      # --start-at-task can enter the play at the clone, or at the cleanup just before it, and so
+      # skip the refusal and the cleanup at the top. The clone then resets tracked files and keeps
+      # the marker and the staged extras, which the older check further down would let through.
+      # This run cloned but never ran the pre-clone record check (its register is missing), and
+      # the host carries a staging record: stop here, before anything is built or deployed. With or
+      # without allow_unstaged_docker_api, because a return to upstream needs the cleanup too.
+      ansible.builtin.assert:
+        that:
+          - not (docker_api_staged_record_after_clone.stat.exists
+                 and docker_api_staged_record_early is not defined)
+        fail_msg: >-
+          This run started at or just before "clone or update MyDocker repo" on a host that runs a
+          staged docker-api, so the checks and the cleanup at the top of the play were skipped.
+          Nothing has been built or deployed, but the checkout now mixes the upstream tree with
+          staged files, and its staging marker has been removed so no resume can build it. Run the
+          playbook from the top with -e allow_unstaged_docker_api=true to go back to upstream, or
+          stage again and resume at "patch backend entrypoint for production run".
+
+    - name: ensure the host state directory exists
+      ansible.builtin.file:
+        path: /var/lib/mydocker
+        state: directory
+        mode: "0750"
+      when: not ansible_check_mode
+
+    - name: record which source this install built
+      # With mydocker_commit empty the clone follows a moving branch, so two installs a week
+      # apart build different code and nothing on the host says which. The image tags cannot
+      # answer it either: back_version and friends are labels applied to whatever compiled.
+      # Same record shape as docker-api-source.sha, which answers the same question for a
+      # staged docker-api.
+      ansible.builtin.copy:
+        dest: /var/lib/mydocker/mydocker-source.sha
+        content: "{{ mydocker_commit | default(mydocker_branch, true) }} {{ mydocker_source.after }}\n"
+        mode: "0644"
+      when: not ansible_check_mode
+
+    - name: report which source this install built
+      # Printed as well as written, because the operator watching the run is the one who has
+      # to decide whether the result is attributable, and reading it back needs ssh.
+      ansible.builtin.debug:
+        msg: >-
+          building from {{ mydocker_repo_url }}
+          at {{ mydocker_source.after | default('unknown') }}
+          ({{ 'pinned to mydocker_commit' if (mydocker_commit | default('', true) | length > 0)
+              else 'floating on ' ~ mydocker_branch ~ ', so a later install may build other code' }})
+
+    - name: patch backend entrypoint for production run
+      ansible.builtin.shell: |
+        cat <<'EOF' >/tmp/mydocker/back/docker/files/docker-entrypoint.sh
+        #!/usr/bin/env bash
+        set -e
+        echo "Checking service dependencies..."
+        wait-for-it.sh -t 30 ${SPRING_DATASOURCE_URL:-jdbc:postgresql://localhost:5432/thuv} && echo "PostgreSQL is ready"
+        # CAS can be slow to start; allow up to a minute
+        wait-for-it.sh -t 60 cas:8080 && echo "CAS is ready"
+        wait-for-it.sh -t 30 ${SPRING_MAIL_HOST:-127.0.0.1} ${SPRING_MAIL_PORT:-1025} && echo "Mailhog is ready"
+        wait-for-it.sh -t 30 ${GO_APP_ADDRESS:-localhost} ${GO_APP_PORT:-50000} && echo "GoApp is ready"
+        exec java -jar target/thuv.jar
+        EOF
+        chmod +x /tmp/mydocker/back/docker/files/docker-entrypoint.sh
+
+    - name: ensure docker-api Dockerfile uses recent Go base and is production-friendly
+      ansible.builtin.shell: |
+        # update base image if still old
+        if grep -q '^FROM golang:1\.15' /tmp/mydocker/docker-api/docker/Dockerfile; then
+          sed -i 's|^FROM golang:1\.15|FROM golang:1.25|' /tmp/mydocker/docker-api/docker/Dockerfile
+        fi
+        # insert copy of compiled binary if missing
+        if ! grep -q '^COPY docker-api/docker-api /app/docker-api' /tmp/mydocker/docker-api/docker/Dockerfile; then
+          sed -i '/^WORKDIR \/app/a COPY docker-api/docker-api /app/docker-api' /tmp/mydocker/docker-api/docker/Dockerfile
+        fi
+        # remove development-only air installation
+        sed -i '/air\/master\/install.sh/d' /tmp/mydocker/docker-api/docker/Dockerfile || true
+        # change entrypoint to compiled binary (built earlier by go build)
+        sed -i 's|ENTRYPOINT.*|ENTRYPOINT ["/app/docker-api"]|' /tmp/mydocker/docker-api/docker/Dockerfile
+
+    - name: assert docker-api Dockerfile patched (fail loud if upstream drifted)
+      # The seds above silently no-op if upstream renames an anchor. Verify the post-patch
+      # end-state so a drifted upstream fails HERE instead of building a wrong image (e.g. the
+      # air dev-server entrypoint shipping to prod). See REMAINING_WORK_POST_GATES §D-2c.
+      ansible.builtin.shell: |
+        set -e
+        DF=/tmp/mydocker/docker-api/docker/Dockerfile
+        if ! grep -q '^ENTRYPOINT \["/app/docker-api"\]' "$DF"; then echo "FAIL: ENTRYPOINT not repointed to /app/docker-api"; exit 1; fi
+        if ! grep -q '^COPY docker-api/docker-api /app/docker-api' "$DF"; then echo "FAIL: compiled-binary COPY missing"; exit 1; fi
+        if grep -q 'air/master/install.sh' "$DF"; then echo "FAIL: air dev-tool install still present"; exit 1; fi
+        if grep -q '^FROM golang:1\.15' "$DF"; then echo "FAIL: still on EOL golang:1.15"; exit 1; fi
+        echo OK
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: ensure OpenJDK is installed for backend build
+      apt:
+        name: openjdk-17-jdk-headless
+        state: present
+        update_cache: yes
+      become: true
+      tags: java
+
+    - name: build back-end
+      shell: |
+        cd /tmp/mydocker/back
+        # ensure LTI keys exist so they are packaged inside the built jar
+        if [ ! -f src/main/resources/private_key.pem ]; then
+          openssl genrsa -traditional -out src/main/resources/private_key.pem 4096
+          openssl rsa -traditional -pubout -in src/main/resources/private_key.pem -out src/main/resources/public_key.pem
+          chmod 644 src/main/resources/private_key.pem src/main/resources/public_key.pem
+        fi
+        # set JAVA_HOME if not already defined (helps mvnw)
+        if [ -z "$JAVA_HOME" ]; then
+          if command -v java >/dev/null 2>&1; then
+            JAVA_BIN=$(readlink -f "$(command -v java)") || true
+            if [ -n "$JAVA_BIN" ]; then
+              export JAVA_HOME=$(dirname $(dirname "$JAVA_BIN"))
+            fi
+          fi
+        fi
+        # skip git-commit-id plugin when building outside a git repo
+        ./mvnw clean package -DskipTests -Dgit.commit.id.skip=true
+    - name: check if docker is already available
+      command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: ensure docker engine is installed
+      apt:
+        name: docker.io
+        state: present
+        update_cache: yes
+      become: true
+      when: docker_check.rc != 0
+
+    - name: build backend docker image
+      # Stop on any failure, inside the pipe too. Without it the task's status is the status of
+      # the final `docker tag`, which succeeds on the image an earlier run left under the same
+      # tag: a failed build reported success and the old image was deployed again.
+      shell: |
+        set -euo pipefail
+        cd /tmp/mydocker/back
+        # force no-cache so patched entrypoint is included every run
+        tar -c . | docker build --no-cache -f docker/Dockerfile -t mydockerback:{{ back_version }} -
+        docker tag mydockerback:{{ back_version }} {{ resolved_back_image }}
+      args:
+        executable: /bin/bash
+
+    - name: look for a record that this host runs a staged docker-api
+      ansible.builtin.stat:
+        path: /var/lib/mydocker/docker-api-source.sha
+      register: docker_api_staged_record
+
+    - name: look for a marker that THIS checkout was staged
+      ansible.builtin.stat:
+        path: /tmp/mydocker/.docker-api-staged
+      register: docker_api_staged_now
+
+    - name: refuse to rebuild docker-api from the upstream checkout on a staged host
+      # The public monorepo is a release host, not a mirror: its `main` has not moved since
+      # 2026-06-02. A host whose docker-api was staged from a newer source would revert to June
+      # code, and on this component that is not cosmetic: the June cleaning cron deletes caddy,
+      # postgres and the frontend on the next reboot.
+      #
+      # A plain run is stopped before the clone, above. This second check covers a run resumed
+      # past the clone on a checkout that was not staged: the record under /var/lib survives
+      # everything, the marker lives in the checkout, and a record without a marker means the
+      # checkout about to be built is not the staged one. A run that started at the clone task (or
+      # between the checks above and it) is covered right after the clone, since the forced clone
+      # keeps the marker and would pass this one.
+      ansible.builtin.assert:
+        that:
+          - not (docker_api_staged_record.stat.exists and not docker_api_staged_now.stat.exists)
+        fail_msg: >-
+          This host runs a staged docker-api, and this run is about to rebuild it from the
+          upstream checkout, which is months behind. Either stage first
+          (playbooks/prestage_docker_api.yml, then rerun this playbook with
+          START_AT_TASK="patch backend entrypoint for production run"), or pass
+          -e allow_unstaged_docker_api=true to deliberately go back to upstream source.
+      when: not (allow_unstaged_docker_api | default(false) | bool)
+
+    - name: compare the docker-api tree with the upstream commit
+      # The marker only says a staging ran. It cannot say the staged tree is still there: a clone
+      # started directly at its task (ansible-playbook --start-at-task, outside run_ansible.sh)
+      # resets tracked files, and does so even when it then fails, while the marker survives
+      # (measured 2026-09-29). A staged tree always differs from the upstream commit, so a docker-api
+      # tree identical to HEAD under a marker means a clone ran over it. The Dockerfile is left out:
+      # the patch task above edits it on every run.
+      ansible.builtin.command:
+        argv:
+          - git
+          - -C
+          - /tmp/mydocker
+          - diff
+          - --quiet
+          - HEAD
+          - --
+          - docker-api
+          - ":(exclude)docker-api/docker/Dockerfile"
+      register: docker_api_tree_vs_head
+      changed_when: false
+      failed_when: docker_api_tree_vs_head.rc not in [0, 1]
+      when:
+        - not (allow_unstaged_docker_api | default(false) | bool)
+        - docker_api_staged_record.stat.exists
+        - docker_api_staged_now.stat.exists
+
+    - name: refuse a staging marker whose staged tree is gone
+      ansible.builtin.assert:
+        that:
+          - docker_api_tree_vs_head.rc | default(1) != 0
+        fail_msg: >-
+          /tmp/mydocker carries a docker-api staging marker, but its docker-api tree is exactly the
+          upstream commit: a clone ran over the staged tree. Nothing of docker-api has been built.
+          Stage again (playbooks/prestage_docker_api.yml, then resume at "patch backend entrypoint
+          for production run"), or run from the top with -e allow_unstaged_docker_api=true.
+      when:
+        - not (allow_unstaged_docker_api | default(false) | bool)
+        - docker_api_staged_record.stat.exists
+        - docker_api_staged_now.stat.exists
+
+    - name: build docker-api
+      shell: |
+        # the Go sources live in a subdirectory named 'docker-api'
+        cd /tmp/mydocker/docker-api/docker-api
+        # build with ceph tag only if the feature is enabled
+        if [ "{{ enable_ceph | default(false) }}" = "true" ]; then
+          go build -tags ceph -o /tmp/mydocker/docker-api/docker-api/docker-api
+        else
+          go build -o /tmp/mydocker/docker-api/docker-api/docker-api
+        fi
+        chmod +x /tmp/mydocker/docker-api/docker-api/docker-api
+
+    - name: re-assert the Dockerfile end-state immediately before building the image
+      # The same check runs right after the patch task above, which is the wrong place to rely
+      # on: --start-at-task anywhere past the patch skips both, and the build then bakes the
+      # air dev-server entrypoint into a production image. Measured 2026-09-17, starting at the
+      # staging guard: the image built clean, swarm rolled it, and the container crashlooped on
+      # `open /app/docker/files/dev/.air.toml: no such file or directory`. Cheap to repeat here,
+      # where nothing can get between it and the build.
+      ansible.builtin.shell: |
+        set -e
+        DF=/tmp/mydocker/docker-api/docker/Dockerfile
+        if ! grep -q '^ENTRYPOINT \["/app/docker-api"\]' "$DF"; then
+          echo "FAIL: ENTRYPOINT is not /app/docker-api. Did this run start after the patch task?"
+          exit 1
+        fi
+        if grep -q 'air/master/install.sh' "$DF"; then echo "FAIL: air dev-tool install present"; exit 1; fi
+        echo OK
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: build docker-api image
+      # set -euo pipefail: see "build backend docker image".
+      shell: |
+        set -euo pipefail
+        cd /tmp/mydocker/docker-api
+        tar -c . | docker build -f docker/Dockerfile -t docker-api:{{ docker_api_version }} -
+        docker tag docker-api:{{ docker_api_version }} {{ resolved_docker_api_image }}
+      args:
+        executable: /bin/bash
+
+    - name: write a receipt that this run built docker-api from the upstream checkout
+      # Evidence for forgetting the staging record at the end of the play. Written only when this
+      # same run cleaned and cloned the checkout (mydocker_source is registered by the clone task,
+      # so a resume past the clone has none) and the checkout carries no staging marker. A run
+      # that fails before this point leaves no receipt, and the record stays.
+      ansible.builtin.shell: |
+        set -eu
+        [ ! -e /tmp/mydocker/.docker-api-staged ]
+        img=$(docker image inspect {{ resolved_docker_api_image }} --format '{{ "{{.Id}}" }}')
+        printf '%s %s\n' "$img" "{{ mydocker_source.after }}" > /var/lib/mydocker/docker-api-upstream-build
+      args:
+        executable: /bin/bash
+      changed_when: true
+      when:
+        - allow_unstaged_docker_api | default(false) | bool
+        - mydocker_source is defined
+        - mydocker_source.after is defined
+
+    - name: build Kaniko auth-wrapper image (bakes registry creds into /kaniko/.docker/config.json)
+      # docker-api's BuildImage must be an auth-aware Kaniko image, else buildDockerImage push
+      # 401s. The collection role bakes config.json for the run registry into the local image
+      # named by build_image. registry_address is overridden to the run registry because the
+      # all.yml default is the Harbor placeholder (the wrong auth key).
+      ansible.builtin.include_role:
+        name: centralesupelec.mydocker.docker_swarm
+        tasks_from: build_kaniko_image
+      vars:
+        registry_address: "registry.{{ run_domain }}"
+      when: not ansible_check_mode
+
+    # Monolith-only CA-trust layer on top of the collection wrapper. The upstream role bakes
+    # registry creds but not the self-signed CA, so Kaniko push fails x509 "unknown authority"
+    # on the self-signed host. We add the CA in a derived image (collection untouched) and point
+    # build_image at it. No-op-safe once a real cert is used.
+    - name: stage Kaniko CA-trust build context
+      ansible.builtin.file:
+        path: /opt/kaniko-executor-ca
+        state: directory
+        mode: "0755"
+      when: not ansible_check_mode
+
+    - name: copy self-signed CA into Kaniko CA-trust build context
+      ansible.builtin.copy:
+        src: "{{ certificate_path }}/ca.crt"
+        dest: /opt/kaniko-executor-ca/ca.crt
+        remote_src: yes
+        mode: "0644"
+      when: not ansible_check_mode
+
+    - name: render Kaniko CA-trust Dockerfile
+      ansible.builtin.template:
+        src: templates/Dockerfile.kaniko-ca.j2
+        dest: /opt/kaniko-executor-ca/Dockerfile
+        mode: "0644"
+      when: not ansible_check_mode
+
+    - name: build Kaniko wrapper with self-signed CA trusted (tagged as build_image)
+      ansible.builtin.shell: docker build -t {{ build_image }} /opt/kaniko-executor-ca
+      when: not ansible_check_mode
+
+    # NOTE: no host-side `npm run build` here. The frontend image (built below FROM
+    # node:14-bullseye) runs `npm install` + `ng serve` from source at runtime, so a host
+    # pre-build is unused — and it FAILED the whole deploy because the VM host ships Node
+    # v12.22.9 while Angular 14 requires >=14.15. The Node-14 requirement is satisfied inside
+    # the image, not on the host.
+    - name: patch frontend runtime config.js
+      template:
+        src: "front-config.js.j2"
+        dest: /tmp/mydocker/front/docker/files/config.js.template
+        mode: '0644'
+
+    # Angular 14's CLI breaks on Node 16+ ("Cannot read properties of undefined
+    # (reading 'split')" at `ng serve`). Upstream Dockerfile pins node:18, which
+    # crash-loops the frontend service. Pin to Node 14 (see CLAUDE.md testing notes).
+    # node:14 (plain) is Debian Buster (EOL) — apt-get update 404s. Use the
+    # bullseye variant: still Node 14 (Angular 14 supported), working apt.
+    - name: pin frontend base image to Node 14 (Angular 14 incompatible with Node 16+)
+      ansible.builtin.replace:
+        path: /tmp/mydocker/front/docker/Dockerfile
+        regexp: '^FROM node:[0-9][^\s]*'
+        replace: 'FROM node:14-bullseye'
+
+    # ng serve binds 127.0.0.1 by default; Caddy (on the overlay) then gets 502.
+    # Bind 0.0.0.0 so the proxy can reach it. --disable-host-check for the proxied host.
+    - name: bind ng serve to 0.0.0.0 so Caddy can reach the frontend
+      ansible.builtin.replace:
+        path: /tmp/mydocker/front/docker/Dockerfile
+        regexp: '^CMD \["npm", "run", "start"\]'
+        replace: 'CMD ["npm", "run", "start", "--", "--host", "0.0.0.0", "--disable-host-check"]'
+
+    - name: assert frontend Dockerfile patched (fail loud if upstream drifted)
+      # ansible.builtin.replace silently no-ops on a regexp miss. Verify the post-patch state so
+      # an upstream base-image/CMD rename fails HERE, not as a 502 or a Node-16+ crash at runtime.
+      # See REMAINING_WORK_POST_GATES §D-2c.
+      ansible.builtin.shell: |
+        set -e
+        DF=/tmp/mydocker/front/docker/Dockerfile
+        if ! grep -q '^FROM node:14-bullseye' "$DF"; then echo "FAIL: base image not pinned to node:14-bullseye"; exit 1; fi
+        if ! grep -q 'disable-host-check' "$DF"; then echo "FAIL: ng serve host/host-check flags not applied"; exit 1; fi
+        echo OK
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    # The front image builds on node:14-bullseye - pinned above, because Angular 14's CLI
+    # fails on Node 16+ - and that base carries npm 6.14.18. The Dockerfile runs
+    # `npm install`, which under npm 6 ignores package-lock.json as a source of resolutions
+    # and re-resolves every caret range on build day. On 2026-09-18 that produced a tree
+    # without @messageformat/core: the Angular build failed, `ng serve` kept answering on
+    # 4200, the healthcheck passed, swarm reported the service 1/1, and the front page
+    # answered 404.
+    #
+    # What fixes it is `npm ci`, which reifies the tree package-lock.json records - and that
+    # tree contains @messageformat/core 3.4.0, marked "peer": true, because npm 7+ resolved
+    # the peer in when the lockfile was generated. Note that --legacy-peer-deps is still
+    # passed below and still tells npm to ignore peerDependencies: nothing here installs
+    # peers. The whole fix rests on what the lockfile already records, so a lockfile
+    # regenerated WITH --legacy-peer-deps would drop that entry and bring the 404 back,
+    # invisibly to the greps below.
+    #
+    # npm@9 is installed first for one reason: npm 6 cannot read this lockfileVersion 3 file
+    # at all ("Cannot read property '@angular/animations' of undefined"). npm 9 needs node
+    # ^14.17 and the base has 14.21.3, so the pin does not have to move.
+    #
+    # When the front repository fixes this for itself, this task does not start failing - it
+    # keeps working. Do not delete it: the base is pinned to node:14 a few tasks above,
+    # whatever upstream does, so npm 6 is what builds the image either way and the npm@9
+    # upgrade line stays necessary. An upstream Dockerfile that already runs `npm ci` just
+    # gets the upgrade line prepended and passes; only the `npm install` rewrite goes
+    # redundant, and the right response is a comment here saying so, next to the
+    # front_version bump that made it redundant. The assertions only fail on real drift - a
+    # Dockerfile that no longer installs with npm at all. Verified against GNU sed over five
+    # shapes: today's upstream, half-fixed, fully fixed, an already-patched file rerun, and a
+    # drifted file using another package manager (the only one that fails). The upstream
+    # fix, when it lands, is either a lockfile regenerated at version 2 or a newer npm in
+    # the front's own build; either way this patch tolerates it.
+    - name: build the frontend from the locked dependency tree, not a fresh resolution
+      ansible.builtin.shell: |
+        set -eu
+        DOCKERFILE=/tmp/mydocker/front/docker/Dockerfile
+        test -f /tmp/mydocker/front/package-lock.json
+        # Upstream shape today: a single `npm install` line.
+        sed -i 's|^RUN npm install --legacy-peer-deps$|RUN npm install -g npm@9\nRUN npm ci --legacy-peer-deps|' "$DOCKERFILE"
+        # Upstream shape after a partial fix: `npm ci` on a base that still cannot read the
+        # lockfile. Prepend the upgrade rather than failing, so a half-fixed upstream still
+        # builds.
+        if ! grep -q '^RUN npm install -g npm@9$' "$DOCKERFILE"; then
+          sed -i 's|^RUN npm ci --legacy-peer-deps$|RUN npm install -g npm@9\nRUN npm ci --legacy-peer-deps|' "$DOCKERFILE"
+        fi
+        grep -q '^RUN npm install -g npm@9$' "$DOCKERFILE"
+        grep -q '^RUN npm ci --legacy-peer-deps$' "$DOCKERFILE"
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    # --pull + --no-cache so a base-image change actually takes effect (a plain
+    # build silently reused stale node:18 layers).
+    - name: build frontend docker image
+      # set -euo pipefail: see "build backend docker image".
+      shell: |
+        set -euo pipefail
+        cd /tmp/mydocker/front
+        docker build --pull --no-cache -f docker/Dockerfile -t newdockerfront:{{ front_version }} .
+        docker tag newdockerfront:{{ front_version }} {{ resolved_front_image }}
+      args:
+        executable: /bin/bash
+
+    - name: ensure /etc/ceph exists for plugin
+      file:
+        path: /etc/ceph
+        state: directory
+
+    - name: ensure volume root exists
+      file:
+        path: /mnt/mydocker-fs
+        state: directory
+
+    - name: install/upgrade the volume plugin via the shared collection tasks
+      # Converged onto the collection instead of a hand-maintained copy. The previous
+      # local block reimplemented probe / upgrade / seed / enable, and drifted: the
+      # collection gained the in-place upgrade, --timeout 120, LOG_LEVEL=warning and the
+      # 1.4.0 variable seeding across releases 0.34.0-0.34.3 while this playbook kept the
+      # 2023 shape until 2026-08-31. Same include_role pattern already used above for
+      # build_kaniko_image.
+      #
+      # Monolith is always FS mode, so the fs task file is included directly rather than
+      # going through the role's rbd/fs switch.
+      # Tagged so the plugin can be upgraded on its own, without a full stack rebuild:
+      #   ansible-playbook ... playbooks/deploy_mydocker_stack.yml --tags volume_plugin
+      # `apply` is required, or the tag would land on the include task only and the
+      # included tasks would all skip.
+      ansible.builtin.include_role:
+        name: centralesupelec.mydocker.docker_swarm
+        tasks_from: local_volume_plugin
+        apply:
+          tags: [volume_plugin]
+      tags: [volume_plugin]
+      vars:
+        docker_swarm_volume_plugin: "{{ resolved_docker_swarm_volume_plugin }}"
+        # The collection only upgrades when this is true AND the installed reference
+        # differs from the pin. Monolith wants version pins to be honoured on re-runs,
+        # which is the whole point of the convergence.
+        docker_swarm_volume_upgrade: true
+        docker_swarm_volume_enable_timeout: "{{ mydockervolume_enable_timeout }}"
+        docker_swarm_volume_fs_ready_marker: "{{ mydockervolume_fs_ready_marker }}"
+        docker_swarm_volume_fs_root: /mnt/mydocker-fs
+        # Left false on purpose. When true the collection disables and re-enables the
+        # plugin on EVERY run to re-assert the timeout, and the monolith is a single host
+        # with no drain: that would interrupt the driver under running student containers
+        # on each deploy. A host first enabled under the daemon default still needs one
+        # corrective pass - do it inside a maintenance window with
+        #   -e '{"docker_swarm_volume_force_enable_timeout": true}'
+        # (JSON form: a bare -e var=true is a string and fails the boolean conditional).
+        docker_swarm_volume_force_enable_timeout: false
+
+    - name: pull caddy proxy image (customizable via CADDY_IMAGE env or caddy_image variable)
+      # Tolerate a failed pull ONLY if the image is already present locally (offline/cached
+      # host). A missing image with no pull = hard fail here, instead of a confusing failure
+      # later at `docker stack deploy`.
+      ansible.builtin.shell: |
+        set -e
+        if ! docker pull "{{ resolved_caddy_image }}"; then
+          echo "pull failed — requiring a locally cached image"
+          docker image inspect "{{ resolved_caddy_image }}" >/dev/null
+        fi
+      args:
+        executable: /bin/bash
+      register: caddy_pull
+      changed_when: "'Downloaded newer image' in (caddy_pull.stdout | default(''))"
+
+    - name: ensure ipv4 binding on dual-stack hosts
+      ansible.builtin.sysctl:
+        name: net.ipv6.bindv6only
+        value: 0
+        state: present
+        reload: yes
+
+    - name: ensure caddy-overlay network exists
+      ansible.builtin.shell: |
+        if ! docker network inspect caddy-overlay >/dev/null 2>&1; then
+          docker network create -d overlay --attachable caddy-overlay
+        fi
+
+    - name: label this node for caddy_server placement
+      ansible.builtin.shell: |
+        NODEID=$(docker info --format '{{"{{"}}.Swarm.NodeID{{"}}"}}')
+        docker node update --label-add caddy_server=true "$NODEID"
+      changed_when: true
+
+    - name: ensure /etc/caddy exists on host
+      file:
+        path: /etc/caddy
+        state: directory
+        mode: '0755'
+
+    - name: preflight - letsencrypt_email required when use_letsencrypt is true
+      # Let's Encrypt refuses example.* contacts. Caddy then has no certificate, the backend's
+      # OIDC discovery call fails on TLS, and the first deploy dies far from the cause.
+      ansible.builtin.assert:
+        that:
+          - letsencrypt_email != ""
+          - not (letsencrypt_email | lower | regex_search('@example\.(com|org|net)$'))
+        fail_msg: "letsencrypt_email must be a real address (not empty, not example.com/org/net) when use_letsencrypt: true"
+      when: use_letsencrypt | bool
+
+    - name: write persistent Caddyfile on host so manual certs are picked up
+      copy:
+        dest: /etc/caddy/Caddyfile
+        content: |
+          {
+          {% if use_letsencrypt | bool %}
+            email {{ letsencrypt_email }}
+            acme_ca {{ letsencrypt_ca_staging if letsencrypt_staging | bool else letsencrypt_ca_prod }}
+          {% else %}
+            auto_https off
+          {% endif %}
+          }
+
+          {{ monolith_fqdn }} {
+          {% if use_letsencrypt | bool %}
+            tls {
+              issuer acme {
+                email {{ letsencrypt_email }}
+                dir {{ letsencrypt_ca_staging if letsencrypt_staging | bool else letsencrypt_ca_prod }}
+                disable_tlsalpn_challenge
+              }
+            }
+          {% else %}
+            tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+          {% endif %}
+            handle_path /api/* {
+              reverse_proxy backend:8080
+            }
+            handle {
+              # SPA deep-link fallback. Angular uses path-based routing; the CAS
+              # callback lands the browser on /loginAccept?ticket=... . The frontend
+              # server has no catch-all route, so any non-asset path 404s
+              # ("Cannot GET /loginAccept"). Rewrite extension-less paths to / so
+              # index.html is served and the Angular router resolves the route
+              # client-side. The browser URL (and its ?ticket query) is preserved;
+              # asset requests (*.js/*.css/*.png/...) pass through unrewritten.
+              @spa {
+                not path_regexp \.[a-zA-Z0-9]+$
+              }
+              rewrite @spa /
+              reverse_proxy frontend:4200
+            }
+          }
+
+          {{ cas_domain }} {
+          {% if use_letsencrypt | bool %}
+            tls {
+              issuer acme {
+                email {{ letsencrypt_email }}
+                dir {{ letsencrypt_ca_staging if letsencrypt_staging | bool else letsencrypt_ca_prod }}
+                disable_tlsalpn_challenge
+              }
+            }
+          {% else %}
+            tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+          {% endif %}
+            reverse_proxy cas:8080
+          }
+
+          {# `| bool` is load-bearing: run_ansible.sh always passes
+             -e enable_keycloak=<value> on the CLI, so this arrives as the STRING
+             "false", and a non-empty string is TRUTHY in Jinja. Without the filter
+             the keycloak vhost and service render even when the flag is off, which
+             is exactly what happened: a full deploy with enable_keycloak=false kept
+             recreating keycloak. Caught live 2026-08-25 (it had been mistaken for an
+             orphan service that stack deploy failed to prune). The group_vars default
+             is a real boolean, so this only bites via -e -- i.e. every scripted run. #}
+          {% if enable_keycloak | bool %}
+          {{ keycloak_domain }} {
+          {% if use_letsencrypt | bool %}
+            tls {
+              issuer acme {
+                email {{ letsencrypt_email }}
+                dir {{ letsencrypt_ca_staging if letsencrypt_staging | bool else letsencrypt_ca_prod }}
+                disable_tlsalpn_challenge
+              }
+            }
+          {% else %}
+            tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+          {% endif %}
+            # The admin console and the master realm are not part of what students and
+            # teachers use: the front end talks to /realms/mydocker and its protocol
+            # endpoints only. Closing the published ports took the console off the raw
+            # address, but it stayed reachable through this vhost, which is the path an
+            # internet-wide scanner actually follows. Keycloak's own reverse-proxy guidance
+            # is to block these at the proxy.
+            #
+            # 404 rather than 403: a refusal that says "there is an admin console here, you
+            # are not allowed in" is an invitation to keep trying.
+            @admin path /admin* /admin/* /realms/master* /realms/master/*
+            respond @admin 404
+
+            reverse_proxy keycloak:8080
+          }
+          {% endif %}
+
+          # Private container registry for the buildDockerImage/Kaniko lab-image
+          # workflow. registry.<run_domain> sits under *.run_domain (self-signed wildcard)
+          # so it always uses the file cert regardless of use_letsencrypt. An ACME issuer
+          # here would be shadowed by the loaded wildcard and never issue. See docs/technical/REGISTRY_AND_TLS.md.
+          registry.{{ run_domain }} {
+            tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+            reverse_proxy registry:5000
+          }
+        owner: root
+        mode: "0644"
+      register: caddyfile_write_result
+
+    - name: ensure /etc/docker-api exists on host
+      file:
+        path: /etc/docker-api
+        state: directory
+        mode: '0755'
+
+    - name: write docker-api config
+      template:
+        src: "../playbooks/templates/docker-api-config.yml.j2"
+        dest: /etc/docker-api/config.yml
+        owner: root
+        mode: '0644'
+
+    - name: remove the Keycloak stack service this playbook used to create
+      # Deleting the service from the template above does not delete it from a host that has
+      # already run: `docker stack deploy` prunes nothing. On the test VM the orphan kept the
+      # `keycloak` alias on caddy-overlay and answered every request Caddy sent, so the
+      # standalone container configured by deploy_keycloak.yml was never reached.
+      #
+      # Unconditional on purpose. Cleanup has to happen when ENABLE_KEYCLOAK is false too,
+      # and deploy_keycloak.yml is not even invoked in that case. Removing a service that is
+      # not there is a no-op, so reruns stay idempotent.
+      # Not community.docker.docker_swarm_service: that module needs the Python Docker SDK
+      # on the managed host, which is not installed here, and the deploy died on
+      # "Failed to import the required Python library". The CLI is always present, since this
+      # playbook is deploying a stack with it.
+      ansible.builtin.shell: |
+        set -e
+        if docker service inspect mydocker_keycloak >/dev/null 2>&1; then
+          docker service rm mydocker_keycloak >/dev/null
+          echo removed
+        else
+          echo absent
+        fi
+      register: keycloak_service_cleanup
+      changed_when: keycloak_service_cleanup.stdout is search('removed')
+
+    - name: ensure the stack file directory exists
+      ansible.builtin.file:
+        path: "{{ stack_file | dirname }}"
+        state: directory
+        mode: "0750"
+
+    - name: read checksum of the install CA
+      ansible.builtin.stat:
+        path: "{{ certificate_path }}/ca.crt"
+        checksum_algorithm: sha256
+      register: backend_ca_stat
+      when: not (use_letsencrypt | bool)
+
+    - name: look for the backend truststore and its CA checksum record
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ backend_truststore }}"
+        - "{{ backend_truststore }}.ca.sha256"
+      register: backend_truststore_stat
+      when: not (use_letsencrypt | bool)
+
+    - name: read the CA checksum the truststore was built from
+      ansible.builtin.slurp:
+        src: "{{ backend_truststore }}.ca.sha256"
+      register: backend_truststore_built_from
+      when:
+        - not (use_letsencrypt | bool)
+        - backend_truststore_stat.results[1].stat.exists
+
+    - name: build backend truststore from the JDK cacerts plus the install CA
+      # A self-signed certificate is unknown to the JVM, so the backend cannot fetch the OIDC
+      # discovery document through Caddy at startup (PKIX path building failed). The keystore is
+      # built inside the backend image so it matches that JDK. Rebuilt when the CA changed or
+      # the file is missing; the checksum record is written only after a successful build.
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --entrypoint
+          - sh
+          - -v
+          - "{{ certificate_path }}:/c:ro"
+          - -v
+          - "{{ backend_truststore | dirname }}:/o"
+          - "{{ resolved_back_image }}"
+          - -c
+          - >-
+            cp $JAVA_HOME/lib/security/cacerts /o/{{ backend_truststore | basename }} &&
+            keytool -importcert -noprompt -alias mydocker-local-ca -file /c/ca.crt
+            -keystore /o/{{ backend_truststore | basename }} -storepass changeit >/dev/null &&
+            chmod 0644 /o/{{ backend_truststore | basename }}
+      register: backend_truststore_build
+      changed_when: true
+      when:
+        - not (use_letsencrypt | bool)
+        - >-
+          not backend_truststore_stat.results[0].stat.exists
+          or not backend_truststore_stat.results[1].stat.exists
+          or (backend_truststore_built_from.content | b64decode | trim) != backend_ca_stat.stat.checksum
+
+    - name: record the CA checksum the truststore was built from
+      ansible.builtin.copy:
+        dest: "{{ backend_truststore }}.ca.sha256"
+        content: "{{ backend_ca_stat.stat.checksum }}\n"
+        mode: "0644"
+      when:
+        - not (use_letsencrypt | bool)
+        - backend_truststore_build is changed
+
+    - name: write stack file
+      copy:
+        dest: "{{ stack_file }}"
+        content: |
+          version: '3.8'
+          services:
+          # rollback: to revert to static caddy, restore:
+          #   image: "caddy:latest"
+          #   command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile"]
+          #   environment:
+          #     DockerCertsPath: /etc/caddy/certs
+          #     DOCKER_CERTS_PATH: /etc/caddy/certs
+            caddy:
+              image: "{{ resolved_caddy_image }}"
+              ports:
+                - target: 80
+                  published: 80
+                  protocol: tcp
+                  mode: host
+                - target: 443
+                  published: 443
+                  protocol: tcp
+                  mode: host
+              volumes:
+                - {{ certificate_path }}:/etc/caddy/certs:ro
+                - /etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+                - /var/run/docker.sock:/var/run/docker.sock:ro
+                # Caddy keeps issued certificates and the ACME account key under
+                # /data. A host path, not a volume: a stack-named volume matches the
+                # destroy script's removal filter, and `docker system prune --volumes`
+                # collects it once the stack is down - so the store would be lost on
+                # exactly the redeploy cycles that consume Let's Encrypt issuances.
+                - {{ caddy_data_path }}:/data
+              environment:
+                CADDY_DOCKER_CADDYFILE_PATH: /etc/caddy/Caddyfile
+                CADDY_INGRESS_NETWORKS: caddy-overlay
+              networks:
+                - caddy-overlay
+              deploy:
+                mode: global
+            postgres:
+              image: postgres:15-alpine
+              environment:
+                # backend connects using user 'thuv'
+                POSTGRES_USER: thuv
+                POSTGRES_PASSWORD: {{ postgres_password }}
+                POSTGRES_DB: {{ postgres_db }}
+              volumes:
+                - pgdata:/var/lib/postgresql/data
+              networks:
+                - caddy-overlay
+            cas:
+              image: "{{ cas_image | default('apereo/cas:7.0.1') }}"
+              environment:
+                # Multi-user credential list via CAS's built-in (core) accept
+                # handler, which takes a comma-separated list of "username::password"
+                # pairs. CAS's file/CSV and JSON account stores need module
+                # cas-server-support-generic, which is NOT bundled in the
+                # apereo/cas image (verified live), so the file approach is not
+                # available without building a custom CAS overlay image. Users are
+                # managed in the cas_users var (inventory/group_vars/all.yml) and
+                # joined here.
+                # NOTE: these credentials are visible in `docker service inspect`
+                # and CAS flags the accept handler as non-production. For a real
+                # on-disk user store, build a CAS image with cas-server-support-
+                # generic and switch to cas.authn.file.* (see docs).
+                CAS_AUTHN_ACCEPT_USERS: "{{ cas_users | join(',') }}"
+                SPRING_PROFILES_ACTIVE: standalone
+                CAS_SERVER_NAME: "https://{{ cas_domain }}"
+                SERVER_SSL_ENABLED: "false"
+                SERVER_PORT: "8080"
+                # Without these, CAS defaults to InMemoryServiceRegistry (0 services,
+                # reset on every restart) and ignores the JSON files mounted below,
+                # so registering a service is a no-op. Point CAS at the mounted JSON
+                # service registry so it actually loads /loginAccept.
+                CAS_SERVICE_REGISTRY_CORE_INIT_FROM_JSON: "true"
+                CAS_SERVICE_REGISTRY_JSON_LOCATION: "file:/etc/cas/services"
+              volumes:
+                - {{ certificate_path }}/services:/tmp/cas:ro
+                - {{ certificate_path }}/services:/etc/cas/services:ro
+              networks:
+                - caddy-overlay
+              deploy:
+                replicas: 1
+          {# Keycloak is NOT a stack service. playbooks/deploy_keycloak.yml owns it, as a
+             plain container with postgres, a pinned public hostname and no published ports.
+             A service defined here as well took the `keycloak` alias on caddy-overlay, so
+             Caddy reached THAT one: a start-dev instance on in-memory H2 with no hostname
+             configuration, which is why the discovery document kept advertising
+             `http://keycloak:8080/realms/master` no matter what the standalone container was
+             configured to say. Two Keycloaks, one name, and the wrong one answering.
+             Measured on the test VM 2026-09-16. #}
+            docker-api:
+              image: "{{ resolved_docker_api_image }}"
+              networks:
+                - caddy-overlay
+              volumes:
+                - "/etc/docker-api:/etc/docker-api:ro"
+                - "/var/run/docker.sock:/var/run/docker.sock:ro"
+                # buildDockerImage needs host and container to agree on the build path.
+                # docker-api unpacks the build context to a hardcoded /tmp/build-<id>
+                # (no config knob for it), then asks the daemon over the mounted socket
+                # to bind-mount that path into the Kaniko service. The daemon resolves
+                # bind sources on the HOST, not inside this container, so without a
+                # shared /tmp the build dies with:
+                #   invalid mount config type "bind": bind source path does not exist:
+                #   /tmp/build-13239482880
+                # Live-caught 2026-08-25 driving the real API; the build reached
+                # BUILDING then flipped to ERROR. Mounting /tmp rw makes the container
+                # path and the host path the same path, so the daemon can find it.
+                # Not a privilege widening in practice: this container already holds
+                # docker.sock, which is root-equivalent on the host.
+                - "/tmp:/tmp"
+              # Explicitly DISABLE the healthcheck (not a fake one).
+              # The docker-api IMAGE bakes `HEALTHCHECK nc -z 127.0.0.1 50000 || exit 1`, which
+              # FAILS in this deployment (the container lacks a working `nc` / loopback probe) →
+              # Swarm kills the container as "unhealthy" and crashloops it, even though the gRPC
+              # server is fine. The old `test: ["CMD","true"]` masked this with a lie; OMITTING the
+              # key is worse — Swarm then falls back to the broken IMAGE healthcheck (validated live
+              # 2026-06-23: docker-api 0/1, "dockerexec: unhealthy container"). `["NONE"]` is the
+              # only honest, working option: no health gating at the orchestrator. Deploy-time
+              # liveness is still asserted by backend's `wait-for-it docker-api:50000` (above) and
+              # the "wait for services stable" gate below. A REAL probe needs the image's healthcheck
+              # fixed (working nc / correct bind) — docker-api Dockerfile, dev-station. See
+              # REMAINING_WORK_POST_GATES §E-3a.
+              healthcheck:
+                test: ["NONE"]
+              deploy:
+                placement:
+                  constraints: [node.role==manager]
+              # NO published ports: docker-api gRPC (:50000) is UNAUTHENTICATED. Backend reaches
+              # it in-cluster via the caddy-overlay DNS name `docker-api:50000` (see backend env
+              # below), so the port must NOT be exposed on the host. (B2 fix — previously only
+              # removed at runtime via `--publish-rm`, which every redeploy undid.)
+            backend:
+              image: "{{ resolved_back_image }}"
+              networks:
+                - caddy-overlay
+              environment:
+                # point at the local postgres service created by this stack
+                SPRING_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/{{ postgres_db }}"
+                SPRING_DATASOURCE_USERNAME: "{{ postgres_user }}"
+                SPRING_DATASOURCE_PASSWORD: "{{ postgres_password }}"
+                # CAS service on the overlay network (HTTP internal, TLS terminated by Caddy)
+                APP_CAS_RSCURL: "http://cas:8080/cas/p3/serviceValidate"
+                APP_CAS_SERVICE: "https://{{ monolith_fqdn }}/loginAccept"
+                APP_FRONTEND_URL: "https://{{ monolith_fqdn }}"
+                # LTI tool URLs handed to Moodle; the back defaults to localhost:8080.
+                LTI_BASE_PATH: "https://{{ monolith_fqdn }}/api"
+                SAVE_STUDENT_WORK_ENABLED: "{{ (save_student_work_enabled | default(false)) | ternary('true', 'false') }}"
+                # OIDC, unconditional: under auth_mode cas these are inert strings, and the
+                # backend reads both at startup, so leaving them out means a Keycloak install
+                # only takes effect after a stack redeploy nobody thinks to run.
+                # oidc.audience is the CLIENT ID, not an audience mapper's value:
+                # OIDCService.verifyToken checks the `azp` claim, which Keycloak fills with the
+                # id of the client that asked for the token.
+                OIDC_ISSUER: "https://{{ keycloak_domain }}/realms/{{ keycloak_app_realm }}"
+                OIDC_AUDIENCE: "{{ keycloak_client_id }}"
+                # docker-api service name
+                DOCKER_API_ADDRESS: "docker-api:50000"
+                # also provide vars used by entrypoint wait-for-it
+                GO_APP_ADDRESS: "docker-api"
+                GO_APP_PORT: "50000"
+                # mailer: run MailHog service in the stack and point the app to it
+                SPRING_MAIL_HOST: "mailhog"
+                SPRING_MAIL_PORT: "1025"
+          {% if not (use_letsencrypt | bool) %}
+                # trust the install's own CA (no JAVA_TOOL_OPTIONS is set anywhere else here)
+                JAVA_TOOL_OPTIONS: "-Djavax.net.ssl.trustStore={{ backend_truststore }} -Djavax.net.ssl.trustStorePassword=changeit"
+          {% endif %}
+              volumes:
+                # A host path, not a stack volume, for the same reason as Caddy's /data: the
+                # destroy script and `docker system prune --volumes` remove stack volumes, and
+                # every image record whose context is gone can no longer be rebuilt.
+                - {{ backend_contexts_path }}:/opt/contexts
+          {% if not (use_letsencrypt | bool) %}
+                - {{ backend_truststore }}:{{ backend_truststore }}:ro
+          {% endif %}
+              # The image's healthcheck gives the backend 10 s of start period. A first deploy runs
+              # every Liquibase changeset before Spring answers, so Swarm killed the task mid
+              # migration, leaving the changelog lock held and a changeset applied but unrecorded.
+              # Only start_period is set here, as for the frontend.
+              healthcheck:
+                start_period: 300s
+            frontend:
+              image: "{{ resolved_front_image }}"
+              networks:
+                - caddy-overlay
+              # The image's healthcheck gives `ng serve` 10 s of start period, then kills it after
+              # three failed probes 30 s apart. Compiling takes 1.5 to 5 minutes, so Swarm restarts
+              # the task in a loop and the update pauses. Only start_period is set here: the probe,
+              # interval and retries still come from the image.
+              healthcheck:
+                start_period: 600s
+            mailhog:
+              image: mailhog/mailhog
+              networks:
+                - caddy-overlay
+              deploy:
+                replicas: 1
+            registry:
+              image: "{{ registry_image | default('registry:2') }}"
+              environment:
+                REGISTRY_AUTH: htpasswd
+                REGISTRY_AUTH_HTPASSWD_REALM: "MyDocker Registry"
+                REGISTRY_AUTH_HTPASSWD_PATH: /auth/htpasswd
+                REGISTRY_STORAGE_DELETE_ENABLED: "true"
+              volumes:
+                - registry-data:/var/lib/registry
+                # htpasswd file generated on the host before this stack deploys
+                # (Swarm rejects a bind mount whose source is absent)
+                - {{ certificate_path }}/registry-auth:/auth:ro
+              networks:
+                - caddy-overlay
+              deploy:
+                replicas: 1
+          volumes:
+            pgdata: {}
+            registry-data: {}
+          networks:
+            caddy-overlay:
+              external: true
+
+    - name: ensure registry auth directory exists on host (before stack deploy)
+      # Swarm rejects a bind mount whose source is absent; the registry service
+      # mounts this dir, so it must exist before `docker stack deploy`.
+      ansible.builtin.file:
+        path: "{{ certificate_path }}/registry-auth"
+        state: directory
+        owner: root
+        mode: "0755"
+
+    - name: ensure backend build-context store exists on host (before stack deploy)
+      # Same Swarm constraint: the backend mounts this dir. root:root because the backend runs
+      # as root; if its Dockerfile ever sets a USER, change the owner here, or every upload is
+      # dropped again behind a 200.
+      ansible.builtin.file:
+        path: "{{ backend_contexts_path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: ensure caddy ACME store exists on host (before stack deploy)
+      # Same Swarm constraint as above. 0700, unlike the registry dir: this holds the
+      # ACME account key and the private key of every issued certificate. A named
+      # volume would be root-only under /var/lib/docker/volumes by default; a bind
+      # mount has to be told.
+      ansible.builtin.file:
+        path: "{{ caddy_data_path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: check for existing registry htpasswd
+      ansible.builtin.stat:
+        path: "{{ certificate_path }}/registry-auth/htpasswd"
+      register: registry_htpasswd_stat
+
+    - name: generate registry htpasswd (bcrypt) when absent
+      # registry:2 requires bcrypt entries; httpd:2-alpine ships htpasswd. Only
+      # generated when absent (bcrypt salt would otherwise churn every run).
+      # Rotate a password by deleting this file and redeploying.
+      ansible.builtin.shell: >-
+        docker run --rm httpd:2-alpine htpasswd -Bbn {{ registry_username }} {{ registry_password }}
+      register: registry_htpasswd_gen
+      changed_when: true
+      when: not registry_htpasswd_stat.stat.exists
+
+    - name: write registry htpasswd file when generated
+      ansible.builtin.copy:
+        dest: "{{ certificate_path }}/registry-auth/htpasswd"
+        content: "{{ registry_htpasswd_gen.stdout }}\n"
+        owner: root
+        mode: "0644"
+      when: not registry_htpasswd_stat.stat.exists
+
+    - name: deploy stack
+      shell: docker stack deploy -c {{ stack_file }} mydocker
+
+    - name: roll services whose image was rebuilt under the same tag
+      # The three images built above keep their tag across builds, and `docker stack deploy`
+      # only acts on a changed spec. So a rebuild that changes the contents of a tag leaves the
+      # old container running while every report says success. Measured twice on 2026-09-17:
+      # docker-api kept a binary with the pre-2.20.1 cleaning cron after a green deploy, and the
+      # frontend kept a config.js with no oidc_authority after auth_mode was switched to oidc,
+      # with the correct file sitting unused inside the new image.
+      #
+      # Compare image IDs rather than forcing unconditionally: the tag resolves to one ID, the
+      # running task was created from another, and they differ only when a rebuild actually
+      # produced something new. Forcing every run would restart the platform on every deploy and
+      # teach everyone to ignore it.
+      #
+      # --no-resolve-image because these images exist only in the local daemon; letting swarm
+      # re-resolve the tag sends it to docker.io.
+      # Every branch reports. An earlier version skipped a service when its image or its
+      # container could not be inspected, and ignored the exit status of the update, so the
+      # three outcomes that matter most, "I could not check" and "the roll failed", both printed
+      # UP_TO_DATE. A stale-image check that cannot fail is not a check.
+      ansible.builtin.shell: |
+        set -u
+        rolled=""
+        checked=0
+        problems=""
+        for pair in "mydocker_backend {{ resolved_back_image }}" \
+                    "mydocker_frontend {{ resolved_front_image }}" \
+                    "mydocker_docker-api {{ resolved_docker_api_image }}"; do
+          svc=${pair%% *}
+          img=${pair#* }
+
+          if ! want=$(docker image inspect "$img" --format '{{ "{{.Id}}" }}' 2>/dev/null); then
+            problems="$problems $svc(no-image:$img)"
+            continue
+          fi
+
+          # A container appears within seconds of `docker stack deploy`, even for the frontend,
+          # which then spends minutes on npm install inside it. A minute of patience keeps a
+          # fresh install from tripping this; never appearing at all is a real failure.
+          task=""
+          for _ in $(seq 1 12); do
+            task=$(docker ps -qf "name=$svc" | head -1)
+            [ -n "$task" ] && break
+            sleep 5
+          done
+          if [ -z "$task" ]; then
+            problems="$problems $svc(no-container)"
+            continue
+          fi
+
+          if ! have=$(docker inspect "$task" --format '{{ "{{.Image}}" }}' 2>/dev/null); then
+            problems="$problems $svc(uninspectable)"
+            continue
+          fi
+
+          checked=$((checked + 1))
+          if [ "$want" != "$have" ]; then
+            if docker service update --force --no-resolve-image "$svc" >/dev/null 2>&1; then
+              rolled="$rolled $svc"
+            else
+              problems="$problems $svc(update-failed)"
+            fi
+          fi
+        done
+
+        if [ -n "$problems" ]; then
+          echo "STALE_CHECK_FAILED:$problems"
+          exit 1
+        fi
+        if [ "$checked" -ne 3 ]; then
+          echo "STALE_CHECK_FAILED: compared $checked of 3 services"
+          exit 1
+        fi
+        if [ -n "$rolled" ]; then echo "ROLLED:$rolled"; else echo "UP_TO_DATE: 3 of 3 compared"; fi
+      args:
+        executable: /bin/bash
+      register: stale_service_roll
+      changed_when: "'ROLLED:' in stale_service_roll.stdout"
+
+    - name: report which services were rolled
+      ansible.builtin.debug:
+        msg: "stale image check: {{ stale_service_roll.stdout | trim }}"
+
+    - name: ensure dockerd trusts the registry CA (self-signed)
+      # Swarm pulls registry.<run_domain>/dev/<img> to launch labs; scope the
+      # self-signed CA to just this registry host (no global insecure-registries).
+      # See docs/technical/REGISTRY_AND_TLS.md for the Let's Encrypt migration.
+      ansible.builtin.file:
+        path: "/etc/docker/certs.d/registry.{{ run_domain }}"
+        state: directory
+        mode: "0755"
+
+    - name: install registry CA for dockerd
+      ansible.builtin.copy:
+        src: "{{ certificate_path }}/ca.crt"
+        dest: "/etc/docker/certs.d/registry.{{ run_domain }}/ca.crt"
+        remote_src: true
+        mode: "0644"
+
+    - name: resolve registry.<run_domain> to localhost on the host (no public DNS)
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        line: "127.0.0.1 registry.{{ run_domain }}"
+        regexp: " registry\\.{{ run_domain | regex_escape }}$"
+        state: present
+
+    - name: force caddy to reload the on-disk Caddyfile
+      # caddy-docker-proxy only re-parses the base Caddyfile on Docker events for
+      # caddy-labeled containers; this stack has none (static-file config only), so
+      # a changed Caddyfile is otherwise never picked up. Forcing a new caddy task
+      # makes it rescan on start.
+      #
+      # Runs unconditionally (not gated on caddyfile_write_result.changed): a prior
+      # aborted run can write a new Caddyfile without reaching this task, leaving the
+      # file ahead of the running caddy. Reloading every deploy keeps caddy's live
+      # config equal to the on-disk file. A caddy restart is a brief deploy-time blip.
+      ansible.builtin.shell: docker service update --force mydocker_caddy
+      changed_when: true
+
+    - name: ensure CAS services registry directory exists on host
+      ansible.builtin.file:
+        path: "{{ certificate_path }}/services"
+        state: directory
+        owner: root
+        mode: "0755"
+
+    - name: write CAS registered service JSON for loginAccept
+      ansible.builtin.template:
+        src: templates/cas_service_loginAccept.json.j2
+        dest: "{{ certificate_path }}/services/1001-{{ instance_name }}-loginAccept.json"
+        owner: root
+        mode: "0644"
+      vars:
+        service_id: 1001
+        service_name: "{{ instance_name }}-loginAccept"
+      register: cas_service_write_result
+
+    - name: remove unmanaged CAS service definitions (dedup)
+      # The registry is keyed by numeric service id. Stray files sharing an id
+      # (e.g. a leftover permissive ".*" service reusing 1001) collide, so which
+      # definition wins is load-order nondeterministic across restarts - and a
+      # permissive ".*" service authorises every URL, a security hole. Keep only
+      # the managed loginAccept file so the loaded registry is deterministic.
+      ansible.builtin.shell: >-
+        find {{ certificate_path }}/services -maxdepth 1 -type f -name '*.json'
+        ! -name '1001-{{ instance_name }}-loginAccept.json' -delete -print
+      register: cas_service_cleanup
+      changed_when: (cas_service_cleanup.stdout | trim | length) > 0
+
+    - name: force CAS reload if service registry changed
+      # CAS reads /etc/cas/services at startup only; it does not watch for changes.
+      # Force a new task so CAS reloads with the current service registry. (The user
+      # list is a service-spec env var, so docker stack deploy already recreates CAS
+      # when it changes - no force needed for that.)
+      ansible.builtin.shell: docker service update --force mydocker_cas
+      when: >-
+        cas_service_write_result is changed
+        or cas_service_cleanup is changed
+
+    - name: wait for postgres task to appear
+      ansible.builtin.shell: |
+        # wait until postgres container for the stack is present
+        until docker ps -a --filter name=postgres -q | grep -q '.'; do sleep 1; done
+      retries: 30
+      delay: 2
+
+    - name: wait for Postgres to accept connections
+      # CID is re-resolved every loop iteration (not snapshotted once) so a
+      # Swarm-driven postgres task replacement (e.g. an env change on
+      # redeploy) doesn't leave us polling a container that has since
+      # exited (B8 fix).
+      ansible.builtin.shell: |
+        until CID=$(docker ps --filter name=postgres --filter status=running -q | head -n1) \
+          && [ -n "$CID" ] \
+          && docker exec "$CID" pg_isready -U {{ postgres_user }} >/dev/null 2>&1; do sleep 1; done
+      retries: 60
+      delay: 2
+
+    - name: create citext extension in Postgres (needed by Liquibase)
+      # Same re-resolve-per-attempt pattern as above (B8 fix) - a stale CID
+      # here fails with a "no such file or directory" socket error if the
+      # container it points at has already exited.
+      ansible.builtin.shell: |
+        until CID=$(docker ps --filter name=postgres --filter status=running -q | head -n1) \
+          && [ -n "$CID" ] \
+          && docker exec -i "$CID" psql -U {{ postgres_user }} -d {{ postgres_db }} -c "CREATE EXTENSION IF NOT EXISTS citext;"; do sleep 1; done
+      register: create_citext_result
+      retries: 30
+      delay: 2
+      changed_when: "'CREATE EXTENSION' in (create_citext_result.stdout|default('')) or create_citext_result.rc == 0"
+
+    - name: force-restart backend service with correct SPRING_DATASOURCE envs so it picks up DB extension
+      # Postgres is confirmed ready by this point, so a --force restart here is safe
+      # (moved from right after `deploy stack`, where the DB wasn't up yet and the
+      # forced restart made the new task fail-fast on DB-connect-refused, pausing
+      # the Swarm rolling update).
+      # The stack file already sets SPRING_DATASOURCE_USERNAME/PASSWORD, so only --force is
+      # needed. The old env-rm/env-add pair restarted the task twice and put the Postgres
+      # password on the command line, which Ansible printed in full when the task failed.
+      # A restart during a migration leaves the Liquibase lock held and a changeset applied
+      # but unrecorded, so restart only once Postgres confirms the lock is free, or confirms
+      # the lock table does not exist yet (Liquibase has not started). A query that fails
+      # (Postgres being replaced, container gone) is not a free lock: retry, never restart
+      # blind. The lock can still be taken between the check and the restart; nothing here
+      # closes that window. ci/test_first_deploy_gates.sh runs this script with a stub docker.
+      # No Jinja in the script, so the test can run it as written.
+      ansible.builtin.shell: |
+        set -euo pipefail
+        lock_query() {
+          docker exec "$CID" psql -U "$PG_USER" -d "$PG_DB" -tAc "$1" 2>/dev/null
+        }
+        state=unread
+        for _ in $(seq 1 120); do
+          state=unread
+          CID=$(docker ps --filter name=postgres --filter status=running -q | head -n1) || CID=""
+          if [ -n "$CID" ] && table=$(lock_query "SELECT to_regclass('databasechangeloglock') IS NOT NULL"); then
+            if [ "$table" = "f" ]; then
+              state=free
+            elif [ "$table" = "t" ] &&
+                 locked=$(lock_query "SELECT COALESCE(bool_or(locked), false) FROM databasechangeloglock"); then
+              case "$locked" in
+                t) state=held ;;
+                f) state=free ;;
+              esac
+            fi
+          fi
+          if [ "$state" = "free" ]; then
+            docker service update --force mydocker_backend
+            exit 0
+          fi
+          sleep 5
+        done
+        if [ "$state" = "held" ]; then
+          echo "Liquibase lock still held after 10 minutes; not restarting the backend mid migration."
+          echo "If no backend task is migrating, the lock is stale: check databasechangeloglock in $PG_DB."
+        else
+          echo "Could not read the Liquibase lock from Postgres for 10 minutes; not restarting the backend blind."
+        fi
+        exit 1
+      args:
+        executable: /bin/bash
+      environment:
+        PG_USER: "{{ postgres_user }}"
+        PG_DB: "{{ postgres_db }}"
+      register: backend_restart
+      changed_when: backend_restart.rc == 0
+
+    - name: wait for services stable
+      ansible.builtin.shell: |
+        set -o pipefail
+        # A service is converged only when current == desired AND desired >= 1.
+        # The old gate compared current==desired alone, so a 0/0 service (failed to
+        # schedule, or scaled to nothing) passed as "stable". Reject that explicitly.
+        bad=0
+        backend_bad=0
+        while read -r name reps; do
+          des=${reps%%/*}; cur=${reps##*/}
+          if [ "$des" = "0" ] || [ "$cur" != "$des" ]; then
+            echo "NOT CONVERGED: $name $reps"
+            bad=1
+            [ "$name" = "mydocker_backend" ] && backend_bad=1
+          fi
+        done < <(docker service ls --format '{{"{{"}}.Name{{"}}"}} {{"{{"}}.Replicas{{"}}"}}')
+        if [ "$bad" -ne 0 ]; then
+          # surface why (rejected/failed tasks) so the failure is diagnosable, not silent
+          for s in $(docker service ls --format '{{"{{"}}.Name{{"}}"}}'); do
+            docker service ps --no-trunc --format \
+              '{{"{{"}}.Name{{"}}"}} {{"{{"}}.CurrentState{{"}}"}} {{"{{"}}.Error{{"}}"}}' "$s" \
+              | grep -iE 'reject|fail|error' && echo "  ^ $s" || true
+          done
+        {% if auth_mode == 'oidc' %}
+          # The backend fetches the Keycloak OIDC configuration at startup and exits when that
+          # fails, which Swarm only reports as a task that keeps dying. Probe the same URL from
+          # the host. This is a hint, not proof: the backend's Java trust store and network
+          # can differ from the host's.
+          if [ "$backend_bad" -eq 1 ]; then
+            url="https://{{ keycloak_domain }}/realms/{{ keycloak_app_realm }}/.well-known/openid-configuration"
+            if ! err=$(curl -sS --fail -o /dev/null --max-time 10 \
+                {{ '' if use_letsencrypt | bool else '--cacert ' ~ certificate_path ~ '/ca.crt' }} "$url" 2>&1); then
+              echo "Host probe to Keycloak failed at $url: $err"
+              echo "The backend reads this URL at startup. Check LETSENCRYPT_EMAIL and LETSENCRYPT_STAGING in .env, and the Caddy logs for that name."
+            fi
+          fi
+        {% endif %}
+          exit 1
+        fi
+      args:
+        executable: /bin/bash
+      register: services_stable
+      changed_when: false
+      retries: 36
+      delay: 5
+      until: services_stable.rc == 0
+
+    - name: confirm docker-api runs the upstream build before forgetting the staging record
+      # Only on a deliberate return to upstream. Image equality and a missing marker are not
+      # enough: a run that cleaned the checkout and then failed before building leaves the staged
+      # image under the tag and running, and a resume here would match it. The receipt written
+      # right after the docker-api build of a run that also did the clean clone is the evidence;
+      # the running task must come from exactly that image. Otherwise the record stays, and the
+      # next plain run keeps refusing.
+      ansible.builtin.shell: |
+        set -eu
+        R=/var/lib/mydocker/docker-api-upstream-build
+        [ -s "$R" ] || { echo "no upstream-build receipt: rerun from the top with -e allow_unstaged_docker_api=true"; exit 1; }
+        built=$(cut -d' ' -f1 "$R")
+        task=$(docker ps -qf name=mydocker_docker-api | head -1)
+        [ -n "$task" ] || { echo "no running docker-api container"; exit 1; }
+        have=$(docker inspect "$task" --format '{{ "{{.Image}}" }}')
+        [ "$built" = "$have" ] || { echo "docker-api runs $have, not the upstream build $built"; exit 1; }
+        [ ! -e /tmp/mydocker/.docker-api-staged ] || { echo "checkout still carries a staging marker"; exit 1; }
+        echo "docker-api runs the upstream build $built ($(cut -d' ' -f2 "$R"))"
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: allow_unstaged_docker_api | default(false) | bool
+
+    - name: forget the staging record after a verified return to upstream source
+      # Otherwise the guards would keep firing on a host that has been deliberately moved back,
+      # and a guard that cries wolf gets passed -e out of habit. The receipt goes with it.
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/lib/mydocker/docker-api-source.sha
+        - /var/lib/mydocker/docker-api-upstream-build
+      when: allow_unstaged_docker_api | default(false) | bool
+
+    - name: remove legacy standalone CAS container if still present
+      ansible.builtin.shell: |
+        if [ -n "$(docker ps -a --filter name=^cas$ -q)" ]; then
+          echo "removing legacy standalone cas container"
+          docker rm -f cas || true
+        else
+          echo "no legacy cas container found"
+        fi
+      changed_when: false

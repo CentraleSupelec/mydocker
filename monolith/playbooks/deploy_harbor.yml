@@ -1,0 +1,47 @@
+---
+- name: deploy Harbor registry
+  hosts: mydocker
+  become: true
+  vars:
+    harbor_config: |
+      hostname: "{{ fqdn }}"
+      http_port: {{ harbor_http_port }}
+      https_port: {{ harbor_https_port }}
+      certificate: "{{ certificate_path }}/fullchain.pem"
+      private_key: "{{ certificate_path }}/privkey.pem"
+      trivy:
+        enabled: true
+
+  tasks:
+    - name: install wget
+      apt:
+        name: wget
+        state: present
+
+    - name: download harbor installer
+      get_url:
+        url: https://github.com/goharbor/harbor/releases/download/v2.9.0/harbor-online-installer-v2.9.0.tgz
+        dest: /tmp/harbor.tgz
+        mode: '0644'
+        force: no
+
+    - name: unpack harbor
+      unarchive:
+        src: /tmp/harbor.tgz
+        dest: /tmp
+        remote_src: yes
+
+    - name: write harbor.yml
+      copy:
+        content: "{{ harbor_config }}"
+        dest: /tmp/harbor/harbor.yml
+
+    # NOTE: do NOT pre-create Harbor's data dir here. The previous version created
+    # /data/harbor and then guarded the installer with `creates: /data/harbor`,
+    # so the guard was always satisfied and install.sh never ran. Guard instead on
+    # the docker-compose.yml that install.sh's prepare step generates.
+    - name: run harbor installer
+      shell: ./install.sh --with-trivy
+      args:
+        chdir: /tmp/harbor
+        creates: /tmp/harbor/docker-compose.yml

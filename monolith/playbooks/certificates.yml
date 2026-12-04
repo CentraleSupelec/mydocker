@@ -1,0 +1,642 @@
+---
+# Obtain and renew the real wildcard certificate for a nip.io deployment.
+#
+# Why this exists. Student labs get a fresh random subdomain each launch, so on-demand
+# TLS would burn one certificate per lab. The only workable shape is a wildcard, and a
+# wildcard can only be validated over DNS-01. nip.io makes that possible without any DNS
+# account: its nameserver special-cases the "_acme-challenge." prefix and returns an NS
+# delegation pointing at the IP embedded in the name, with glue. Verified live 2026-09-15
+# for this deployment:
+#
+#   _acme-challenge.138-195-193-118.nip.io.              IN NS 138-195-193-118.nip.io.
+#   _acme-challenge.mydocker-run.138-195-193-118.nip.io. IN NS mydocker-run.138-195-193-118.nip.io.
+#
+# So the VM itself answers the challenge. A throwaway authoritative responder is brought up
+# for exactly the two challenge zones, lego runs, the certificate lands where Caddy reads
+# it, and the responder goes away again. sslip.io is accepted too: it shares nip.io's
+# nameservers and the same delegation was verified against it on the same day.
+#
+# Deliberately NOT acme-dns: it expects CNAME delegation into its own domain and answers at
+# <uuid>.<its-domain>, whereas the nip.io delegation sends the query for the challenge name
+# itself. Deliberately NOT RFC 2136: a dynamic-update listener is a remote write path into
+# the zone that decides who may hold a certificate for this host. CoreDNS serving a file has
+# no write path at all; the lego hook edits the file locally.
+#
+# Usage:
+#   ./scripts/run_ansible.sh playbooks/certificates.yml -e letsencrypt_staging=true   # first
+#   ./scripts/run_ansible.sh playbooks/certificates.yml                               # then, once
+#
+# Staging and production keep SEPARATE state directories, and production refuses to run
+# until a staging certificate exists. Sharing one directory would let a fresh staging
+# certificate satisfy the renewal check, so a production run could report success without
+# ever obtaining a trusted certificate.
+#
+# Spend staging freely; spend production once. The cap that binds is New Certificates per
+# Exact Set of Identifiers, 5 per week. Renewals are exempt from the registered-domain limit
+# under ARI, which lego implements and enables by default, so never pass --ari-disable.
+
+- name: Wildcard certificate over nip.io DNS-01
+  hosts: mydocker
+  become: true
+
+  tasks:
+    # acme_eligible is derived in inventory/group_vars/all.yml, so this playbook and
+    # deploy_certificates.yml cannot disagree about which mode the deployment is in.
+    #
+    # Two callers, two behaviours, which is why this is not a bare assert any more.
+    #
+    # `make renew` is a deliberate act: on a deployment that has no ACME path the operator
+    # must hear that, loudly, rather than watch a playbook report success and change
+    # nothing. The install sequence, on the other hand, runs this playbook on every install
+    # and passes certificates_optional=true: a campus-domain or offline install is a
+    # perfectly good deployment that simply keeps the self-signed certificate, and it must
+    # not fail at the last step because of that.
+    - name: say that no certificate will be obtained here
+      ansible.builtin.debug:
+        msg: >-
+          Skipping ACME: base_domain is '{{ base_domain }}' and use_letsencrypt is
+          {{ use_letsencrypt }}. A real certificate is obtained here only for a
+          nip.io/sslip.io deployment with use_letsencrypt true; this host keeps the
+          certificate deploy_certificates.yml installed.
+      when:
+        - not (acme_eligible | bool)
+        - certificates_optional | bool
+
+    - name: stop cleanly when this deployment has no ACME path
+      ansible.builtin.meta: end_play
+      when:
+        - not (acme_eligible | bool)
+        - certificates_optional | bool
+
+    - name: fail early if this is not a nip.io deployment with Let's Encrypt enabled
+      # Reached only when the operator asked for this playbook directly. The whole design
+      # rests on the nip.io delegation. On a real domain the operator wants a provider
+      # plugin instead, so say so rather than half-working.
+      ansible.builtin.assert:
+        that:
+          - acme_eligible | bool
+        fail_msg: >-
+          base_domain is '{{ base_domain }}' and use_letsencrypt is {{ use_letsencrypt }}.
+          This playbook only implements the nip.io delegation path, and only when Let's
+          Encrypt is enabled. For a real domain, use a lego DNS provider for that zone
+          instead.
+
+    - name: assert an ACME contact address is set
+      # all.yml ships letsencrypt_email deliberately empty. Catch it here rather than letting
+      # lego fail after the responder is already listening.
+      ansible.builtin.assert:
+        that:
+          - letsencrypt_email | default('') | length > 0
+          - not (letsencrypt_email | lower | regex_search('@example\.(com|org|net)$'))
+        fail_msg: >-
+          LETSENCRYPT_EMAIL is empty or on example.com/org/net. Set a real address in .env;
+          Let's Encrypt requires a contact address and refuses example.* domains.
+
+    - name: assert the embedded address matches this host
+      # base_domain carries the address in dashed form. If it disagrees with the host's real
+      # address the delegation points elsewhere, and validation fails after burning an
+      # authorization attempt, which is NOT renewal-exempt.
+      vars:
+        embedded_ip: "{{ base_domain | regex_replace('\\.(nip|sslip)\\.io$', '') | replace('-', '.') }}"
+      ansible.builtin.assert:
+        that:
+          - embedded_ip == public_ip
+        fail_msg: >-
+          base_domain '{{ base_domain }}' embeds {{ embedded_ip }} but public_ip is
+          {{ public_ip }}. Fix BASE_DOMAIN or VM_IP in .env; they must agree.
+
+    - name: confirm the challenge zones really delegate here
+      # One cheap query per zone. Cheaper to fail here than to consume an authorization
+      # failure, which counts against a limit renewals are NOT exempt from.
+      #
+      # The question must go to the parent's authoritative server, with recursion off. A
+      # recursive resolver cannot answer it: the delegation points at THIS host, which serves
+      # DNS only while an issuance is in flight, so the resolver chases the referral, gets
+      # nothing, and returns SERVFAIL. Asking the resolver therefore fails whenever the check
+      # is most needed, which is exactly what it did on the first real run.
+      #
+      # The NS record comes back as a referral in the AUTHORITY section, not as an answer, so
+      # `+short` prints nothing and comment lines have to be dropped before counting.
+      #
+      # Every advertised nameserver is tried, and one good answer is enough. nip.io publishes
+      # three (ns-00.nip.io, ns-01.nip.io, ns-ovh.sslip.io) and the third did not answer at
+      # all when this was measured, so picking one from the randomly ordered RRset made the
+      # check fail one time in three for reasons that have nothing to do with this host.
+      ansible.builtin.shell: |
+        set -e
+        zone="_acme-challenge.{{ item }}"
+        apex=$(echo "{{ item }}" | awk -F. '{ print $(NF-1) "." $NF }')
+        servers=$(dig +short +time=5 +tries=2 NS "$apex")
+        [ -n "$servers" ] || { echo "no nameserver found for $apex"; exit 1; }
+        found=no
+        for ns in $servers; do
+          if dig +norecurse +time=5 +tries=1 "@$ns" NS "$zone" 2>/dev/null \
+             | grep -v '^;' \
+             | grep -q "^${zone}\.[[:space:]].*[[:space:]]NS[[:space:]]"; then
+            found=yes
+            break
+          fi
+        done
+        [ "$found" = yes ] || { echo "no NS delegation for $zone at any of: $servers"; exit 1; }
+      loop:
+        - "{{ base_domain }}"
+        - "{{ run_domain }}"
+      changed_when: false
+
+    - name: has a staging run already happened on this host
+      # Enforces the staging-then-production order in code rather than in prose. Without
+      # this, a first production run debugs itself against the 5-per-week exact-set cap.
+      ansible.builtin.stat:
+        path: "{{ lego_root }}/staging/certificates/_.{{ base_domain }}.crt"
+      register: staging_cert
+
+    - name: is a production certificate already held
+      ansible.builtin.stat:
+        path: "{{ lego_root }}/prod/certificates/_.{{ base_domain }}.crt"
+      register: prod_cert
+
+    - name: refuse production until staging has succeeded
+      # Only when the automatic staging step below is switched off. With it on, the order is
+      # still enforced, by running staging first rather than by refusing.
+      ansible.builtin.assert:
+        that:
+          - staging_cert.stat.exists
+        fail_msg: >-
+          No staging certificate found. Run with -e letsencrypt_staging=true first and get it
+          clean; production issuances are capped at 5 per week for this set of names.
+      when:
+        - not (letsencrypt_staging | bool)
+        - not (letsencrypt_auto_staging | bool)
+
+    - name: create the private state directory
+      # Account keys and certificate private keys live here. Nothing but root reads it.
+      ansible.builtin.file:
+        path: "{{ lego_root }}"
+        state: directory
+        mode: "0750"
+
+    - name: create the responder directories
+      # 0755, not 0750. The CoreDNS image runs as uid 65532, so with 0750 root-owned
+      # directories it cannot traverse to the zone file, the file plugin fails to load the
+      # zone, and every query answers SERVFAIL. lego then polls its own responder for the
+      # full propagation timeout and the issuance fails with nothing in its log pointing
+      # here. Measured on the first real run.
+      #
+      # These files are public data: a challenge token is published to the whole internet
+      # for the duration of validation, so world-readable is the right mode, not a
+      # concession.
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ acme_zones_dir }}"
+        - "{{ acme_zones_dir }}/zones"
+
+    - name: install lego
+      ansible.builtin.unarchive:
+        src: "https://github.com/go-acme/lego/releases/download/{{ lego_version }}/lego_{{ lego_version }}_linux_amd64.tar.gz"
+        dest: /usr/local/bin
+        remote_src: true
+        include: [lego]
+        mode: "0755"
+        creates: /usr/local/bin/lego
+
+    - name: write the challenge zone files
+      # CoreDNS's file plugin needs an SOA, and its reload watches the SOA serial, which the
+      # hook bumps. Written once only: a rewrite mid-renewal would drop a challenge record
+      # already in flight.
+      ansible.builtin.copy:
+        dest: "{{ acme_zones_dir }}/zones/{{ item | replace('.', '_') }}.db"
+        mode: "0644"
+        force: false
+        content: |
+          $ORIGIN _acme-challenge.{{ item }}.
+          $TTL 60
+          @ IN SOA ns.{{ item }}. hostmaster.{{ item }}. ( 1 60 60 60 60 )
+          @ IN NS  ns.{{ item }}.
+      loop: "{{ acme_challenge_zones }}"
+      vars:
+        acme_challenge_zones: ["{{ base_domain }}", "{{ run_domain }}"]
+
+    - name: write the CoreDNS configuration
+      # Authoritative for the challenge zones and nothing else. No forwarding, no recursion:
+      # this server exists to answer one TXT question during issuance.
+      ansible.builtin.copy:
+        dest: "{{ acme_zones_dir }}/Corefile"
+        mode: "0644"
+        content: |
+          {% for zone in acme_challenge_zones %}
+          _acme-challenge.{{ zone }}:53 {
+              file /zones/{{ zone | replace('.', '_') }}.db
+              reload 5s
+              errors
+          }
+          {% endfor %}
+      vars:
+        acme_challenge_zones: ["{{ base_domain }}", "{{ run_domain }}"]
+
+    - name: install the lego exec hook
+      # lego's exec provider hands the record name and value to this script; it rewrites the
+      # TXT set in the zone file and bumps the SOA serial, which is what CoreDNS's reload
+      # watches. No network write path exists.
+      ansible.builtin.copy:
+        dest: /usr/local/bin/mydocker-acme-hook
+        mode: "0755"
+        content: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          ZONES="{{ acme_zones_dir }}/zones"
+          echo "$(date -Is) argv: $*" >> "{{ lego_root }}/exec.log"
+
+          action="$1"; shift
+          [ "${1:-}" = "--" ] && shift
+          fqdn="${1%.}"
+          value="${2:-}"
+
+          zone="${fqdn#_acme-challenge.}"
+          zone_file="$ZONES/${zone//./_}.db"
+          [ -f "$zone_file" ] || { echo "unknown challenge name: $fqdn" >&2; exit 1; }
+
+          # A name carries two TXT values at once when a wildcard and its base are ordered
+          # together, so `present` appends and only `cleanup` clears.
+          if [ "$action" = "present" ]; then
+            printf '@ IN TXT "%s"\n' "$value" >> "$zone_file"
+          else
+            sed -i '/^@ IN TXT /d' "$zone_file"
+          fi
+
+          awk '/IN SOA/ { for (i=1;i<=NF;i++) if ($i=="(") { $(i+1)=$(i+1)+1 } } 1' \
+            "$zone_file" > "$zone_file.new"
+          mv "$zone_file.new" "$zone_file"
+          sleep 6   # let CoreDNS reload before lego starts polling
+
+    - name: install the issue/renew script
+      # One command for both. lego v5 removed `renew`: `run` issues when there is no
+      # certificate and renews when there is, and by default computes the renewal window
+      # from the certificate's own lifetime, so no threshold is passed. Note that v5 also
+      # moved flags AFTER the subcommand.
+      #
+      # An EXIT trap takes the responder down on every path including failure, so port 53 is
+      # never left answering unattended.
+      ansible.builtin.copy:
+        dest: /usr/local/bin/mydocker-cert
+        mode: "0755"
+        content: |
+          #!/usr/bin/env bash
+          # usage: mydocker-cert [--staging]
+          # prints MYDOCKER_CERT_INSTALLED when it changed what Caddy serves,
+          #        MYDOCKER_CERT_UNCHANGED otherwise.
+          # exit 2  bad arguments
+          # exit 3  production refused: no staging run has succeeded yet
+          # exit 75 another run holds the lock (temporary failure, not success)
+          set -euo pipefail
+
+          # Strict argument handling. Anything unrecognised must NOT fall through to
+          # production: a typo such as `--stage` would otherwise silently spend a real
+          # issuance against a cap of 5 per week.
+          #
+          # Branching on the COUNT first, not on "${1-}": those are indistinguishable when
+          # the caller passes one explicitly empty argument, and `mydocker-cert ""` would
+          # otherwise read as no arguments and select production.
+          die_usage() { echo "usage: mydocker-cert [--staging]" >&2; exit 2; }
+          case "$#" in
+            0) STAGING=no ;;
+            1) [ "$1" = "--staging" ] || die_usage
+               STAGING=yes ;;
+            *) die_usage ;;
+          esac
+
+          # One run at a time. The manual invocation and the timer share the responder
+          # container name, the zone files and the CA state directory, so a second run
+          # would tear down the first one's responder in the middle of its validation.
+          # Exits non-zero: a run that did nothing must not read as a success, or the
+          # caller goes on to arm the renewal timer on the strength of it.
+          mkdir -p "{{ lego_root }}"
+          exec 9>"{{ lego_root }}/.lock"
+          flock -w 900 9 || { echo "MYDOCKER_CERT_BUSY" >&2; exit 75; }
+
+          if [ "$STAGING" = yes ]; then
+            SERVER="{{ letsencrypt_ca_staging }}"
+            STATE="{{ lego_root }}/staging"
+            INSTALL=no      # never serve a certificate no browser trusts
+          else
+            SERVER="{{ letsencrypt_ca_prod }}"
+            STATE="{{ lego_root }}/prod"
+            INSTALL=yes
+          fi
+
+          CERT="$STATE/certificates/_.{{ base_domain }}.crt"
+          KEY="$STATE/certificates/_.{{ base_domain }}.key"
+          DEST="{{ certificate_path }}"
+          PENDING="$STATE/reload-pending"
+          STAGING_CERT="{{ lego_root }}/staging/certificates/_.{{ base_domain }}.crt"
+          STAGING_KEY="{{ lego_root }}/staging/certificates/_.{{ base_domain }}.key"
+          mkdir -p "$STATE"
+          changed=no
+
+          # The identifiers being requested, in the order lego is given them, and a short
+          # digest of the SORTED set. The staging proof is keyed by this digest, so changing
+          # instance_name (and therefore run_domain) while keeping base_domain invalidates
+          # the old proof instead of silently authorising an unstaged identifier set.
+          DOMAIN_1='*.{{ base_domain }}'
+          DOMAIN_2='*.{{ run_domain }}'
+          WANT_SANS=$(printf '%s\n%s\n' "$DOMAIN_1" "$DOMAIN_2" | sort | paste -sd, -)
+          SANS_ID=$(printf '%s' "$WANT_SANS" | sha256sum | cut -c1-16)
+          STAGING_OK="{{ lego_root }}/staging/.staging-ok.$SANS_ID"
+
+          # Does this certificate and this key actually parse, and are they a pair?
+          #
+          # Every OpenSSL status is checked explicitly. The obvious one-line form,
+          # comparing two `openssl x509 | openssl pkey | openssl sha256` pipelines inside a
+          # test, accepts ANY two unparseable files as a valid pair: each pipeline produces
+          # the SHA-256 of empty input, e3b0c442..., and the failure status is discarded by
+          # the command substitution. Reproduced locally before this was rewritten.
+          valid_pair() {
+            local cert="$1" key="$2" cert_pub key_pub
+            [ -s "$cert" ] && [ -s "$key" ] || return 1
+            cert_pub=$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null) || return 1
+            [ -n "$cert_pub" ] || return 1
+            cert_pub=$(printf '%s\n' "$cert_pub" \
+                       | openssl pkey -pubin -pubout -outform DER 2>/dev/null \
+                       | openssl sha256 2>/dev/null) || return 1
+            key_pub=$(openssl pkey -in "$key" -pubout -outform DER 2>/dev/null \
+                      | openssl sha256 2>/dev/null) || return 1
+            [ -n "$cert_pub" ] && [ -n "$key_pub" ] || return 1
+            [ "$cert_pub" = "$key_pub" ]
+          }
+
+          # The sorted DNS SAN set actually present in a certificate. Empty if it will not
+          # parse or carries none, which callers treat as "does not match".
+          cert_sans() {
+            [ -s "$1" ] || return 0
+            openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null \
+              | tr -d ' ' | tr ',' '\n' | sed -n 's/^DNS://p' | sort | paste -sd, -
+          }
+
+          # SHA-256 over the certificate's DER encoding: an identity for this exact
+          # certificate, not merely for its shape. Fails rather than returning a digest of
+          # nothing when the file will not parse.
+          cert_fp() {
+            local fingerprint_output
+            fingerprint_output=$(openssl x509 -in "$1" -outform DER 2>/dev/null \
+                                 | openssl sha256 2>/dev/null) || return 1
+            [ -n "$fingerprint_output" ] || return 1
+            printf '%s' "${fingerprint_output##*= }"
+          }
+
+          # Usable proof of a clean staging run for THIS identifier set: the marker exists
+          # and names the staging CA, the material is a real pair, its SANs are exactly what
+          # is being requested, and it has not expired. Key equality alone proves none of
+          # the last three.
+          staging_proof_ok() {
+            local fp
+            [ -f "$STAGING_OK" ] || return 1
+            grep -qxF "ca={{ letsencrypt_ca_staging }}" "$STAGING_OK" || return 1
+            grep -qxF "sans=$WANT_SANS" "$STAGING_OK" || return 1
+            # Bind the marker to THIS certificate, not merely to one of its shape. Without
+            # the fingerprint, any same-SAN material dropped into the staging paths, self
+            # signed or copied from production, satisfies the proof.
+            fp=$(cert_fp "$STAGING_CERT") || return 1
+            grep -qxF "fp=$fp" "$STAGING_OK" || return 1
+            valid_pair "$STAGING_CERT" "$STAGING_KEY" || return 1
+            [ "$(cert_sans "$STAGING_CERT")" = "$WANT_SANS" ] || return 1
+            openssl x509 -in "$STAGING_CERT" -noout -checkend 0 >/dev/null 2>&1
+          }
+
+          # An owed reload is serviced FIRST, before any responder or CA contact. It needs
+          # nothing external, so a CA or DNS outage must not be able to strand it: the files
+          # are already correct on disk and only Caddy has not been told.
+          if [ "$INSTALL" = yes ] && [ -f "$PENDING" ] \
+             && valid_pair "$DEST/fullchain.pem" "$DEST/privkey.pem"; then
+            docker service update --force mydocker_caddy >/dev/null
+            rm -f "$PENDING"
+            changed=yes
+          fi
+
+          # Production requires staging proof whenever the identifier set being requested is
+          # not the one the installed production certificate already covers. That covers the
+          # first issuance and, just as importantly, any later change to base_domain or
+          # run_domain: lego treats a changed domain list as a fresh issuance rather than a
+          # renewal ("Changes detected in the certificate configuration"), so it is not
+          # rate-limit exempt and must not proceed on the strength of proof for a different
+          # set of names.
+          #
+          # A renewal of the SAME set never reaches this branch, so cleaning up staging state
+          # later can never block one.
+          if [ "$INSTALL" = yes ] && [ "$(cert_sans "$CERT")" != "$WANT_SANS" ]; then
+            if ! staging_proof_ok; then
+              echo "refusing production for [$WANT_SANS]: no completed staging run for this" >&2
+              echo "exact identifier set. Run 'mydocker-cert --staging' first." >&2
+              exit 3
+            fi
+            # Move any previous production material aside before lego runs. With a different
+            # domain list present in its state, lego reissues rather than renews, and the
+            # safest reading of that path is not to let it see the old list at all.
+            #
+            # Nothing here is allowed to fail quietly. A suppressed mv leaves the old state
+            # in place and then reports success, which is the isolation step failing open:
+            # lego proceeds against the previous domain list and the operator is told it
+            # worked. mktemp gives a path that cannot collide with a run in the same second,
+            # and every step is mandatory under `set -e`.
+            # Gated on the DIRECTORY, not on a usable .crt. lego decides between obtaining
+            # and renewing by whether a resource file exists, and that is the JSON beside
+            # the certificate, not the certificate itself. A state directory holding a stale
+            # .json with a missing or truncated .crt would therefore have been left in place
+            # and sent lego down the renewal path with the previous domain list, failing the
+            # same way on every unattended retry instead of starting clean.
+            if [ -d "$STATE/certificates" ]; then
+              archive=$(mktemp -d "$STATE/superseded-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+              mv "$STATE/certificates" "$archive/"
+              echo "previous production material moved to $archive" >&2
+            fi
+          fi
+
+          cleanup() { docker rm -f {{ acme_responder_name }} >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          cleanup
+
+          # Published on the interface address, NOT 0.0.0.0: Ubuntu runs systemd-resolved on
+          # 127.0.0.53:53 and binding 0.0.0.0:53 collides with it. Under a 1:1 NAT or
+          # floating-IP setup the public address is not on the interface, so the interface
+          # address is the correct bind target and NAT delivers the query.
+          #
+          # No firewall rule accompanies this. Docker's DOCKER chain is evaluated before UFW,
+          # so a published port is not filtered by it either way; the port is reachable for
+          # exactly as long as this container runs, which is the exposure window we want.
+          # TCP as well as UDP. A resolver that gets a truncated or lost UDP answer retries
+          # over TCP, and a zone served on UDP alone looks unreachable to it. Only UDP was
+          # published until the first real run, where every off-net resolver reported the
+          # authority as unreachable.
+          docker run -d --name {{ acme_responder_name }} \
+            -p {{ ansible_default_ipv4.address }}:53:53/udp \
+            -p {{ ansible_default_ipv4.address }}:53:53/tcp \
+            -v {{ acme_zones_dir }}/Corefile:/Corefile:ro \
+            -v {{ acme_zones_dir }}/zones:/zones \
+            {{ acme_responder_image }} -conf /Corefile >/dev/null
+
+          export EXEC_PATH=/usr/local/bin/mydocker-acme-hook
+          export EXEC_PROPAGATION_TIMEOUT=180
+          export EXEC_POLLING_INTERVAL=5
+
+          # The SAME variables the proof is computed from. Repeating the Jinja literals here
+          # would let the request and the thing that was staged drift apart silently.
+          lego run --accept-tos --email="{{ letsencrypt_email }}" --server="$SERVER" \
+                   --path="$STATE" --dns=exec \
+                   -d "$DOMAIN_1" -d "$DOMAIN_2"
+
+          if [ "$INSTALL" != "yes" ]; then
+            # Marker written only here, after lego returned success and the material it left
+            # both validates as a pair and carries exactly the requested SANs. This is what a
+            # later production run treats as proof, so it must not be written on any earlier
+            # path, and it records which CA and which identifier set it attests to.
+            valid_pair "$CERT" "$KEY" \
+              || { echo "staging finished but left no valid keypair in $STATE" >&2; exit 1; }
+            got_sans=$(cert_sans "$CERT")
+            [ "$got_sans" = "$WANT_SANS" ] \
+              || { echo "staging certificate covers [$got_sans], expected [$WANT_SANS]" >&2; exit 1; }
+            got_fp=$(cert_fp "$CERT") \
+              || { echo "staging certificate in $STATE will not parse" >&2; exit 1; }
+            printf 'ca=%s\nsans=%s\nfp=%s\n' \
+              "{{ letsencrypt_ca_staging }}" "$WANT_SANS" "$got_fp" > "$STAGING_OK"
+            echo "MYDOCKER_CERT_UNCHANGED (staging; certificate left in $STATE)"
+            exit 0
+          fi
+
+          # Refuse to install a certificate and key that are not a pair. Without this, a
+          # half-finished previous install can be completed with a mismatched half and
+          # Caddy is handed something it cannot serve.
+          valid_pair "$CERT" "$KEY" \
+            || { echo "certificate and key in $STATE are not a pair" >&2; exit 1; }
+
+          # Caddy's container mounts {{ certificate_path }} at /etc/caddy/certs, so DEST is
+          # the host path it actually serves from.
+          #
+          # BOTH files are compared, not just the certificate. If a previous run installed
+          # the certificate and then failed before the key, the pair on disk is mismatched
+          # while the certificate alone still compares equal, and the run would report
+          # unchanged forever.
+          need_install=no
+          cmp -s "$CERT" "$DEST/fullchain.pem" && cmp -s "$KEY" "$DEST/privkey.pem" || need_install=yes
+
+          if [ "$need_install" = yes ]; then
+            # Marked before writing, so an interruption part-way through is still seen as
+            # pending by the next run rather than looking complete.
+            touch "$PENDING"
+            install -m 0644 "$CERT" "$DEST/fullchain.pem"
+            install -m 0600 "$KEY"  "$DEST/privkey.pem"
+          fi
+
+          # Caddy is on the auto_https off file-certificate branch and does not watch the
+          # files, so only a reload makes a renewed certificate take effect. The pending
+          # marker is what makes a failed reload recoverable: without it, the next run finds
+          # the files already equal, reports unchanged, and Caddy serves the old certificate
+          # until it expires. Not silenced either: a certificate on disk that Caddy never
+          # picked up is exactly the failure this playbook exists to prevent.
+          if [ "$need_install" = yes ] || [ -f "$PENDING" ]; then
+            docker service update --force mydocker_caddy >/dev/null
+            rm -f "$PENDING"
+            changed=yes
+          fi
+
+          if [ "$changed" = yes ]; then
+            echo "MYDOCKER_CERT_INSTALLED"
+          else
+            echo "MYDOCKER_CERT_UNCHANGED"
+          fi
+
+    - name: prove the delegation against staging before spending a production issuance
+      # The operator of this installer is a teacher, not an engineer, and an unattended
+      # install cannot be told to run a staging step by hand first. So the staging run
+      # happens here: it is what makes a first production issuance safe, and production only
+      # follows because this one returned success. Staging certificates are untrusted by
+      # every browser and are never installed, so nothing is served from this.
+      #
+      # Skipped once either certificate exists: a host that already holds production
+      # material is renewing, which is rate-limit exempt, and a host that was staged by hand
+      # keeps that proof. If base_domain or instance_name changed after a successful
+      # install, the production certificate is present but covers different names, and
+      # mydocker-cert refuses with exit 3 and the command to run. That is deliberate: a
+      # changed identifier set is a new issuance against the weekly cap, not a renewal, and
+      # it is not something an install should decide on its own.
+      ansible.builtin.command:
+        argv: [/usr/local/bin/mydocker-cert, --staging]
+      when:
+        - not (letsencrypt_staging | bool)
+        - letsencrypt_auto_staging | bool
+        - not staging_cert.stat.exists
+        - not prod_cert.stat.exists
+      changed_when: false
+
+    - name: obtain or renew the certificate
+      ansible.builtin.command:
+        argv: "{{ ['/usr/local/bin/mydocker-cert'] + (['--staging'] if (letsencrypt_staging | bool) else []) }}"
+      register: cert_run
+      changed_when: "'MYDOCKER_CERT_INSTALLED' in cert_run.stdout"
+
+    # Production only, guarded once for the pair. The timer's service runs the script with
+    # no arguments, which is production mode, so arming it during a staging run would let
+    # the timer spend a real issuance within a day, ahead of the deliberate one-time
+    # production step.
+    - name: arm the renewal timer
+      when: not (letsencrypt_staging | bool)
+      block:
+        - name: install the renewal units
+          # Calls the script directly. The VM has no Ansible installed and must not need any.
+          ansible.builtin.copy:
+            dest: "/etc/systemd/system/{{ item.name }}"
+            mode: "0644"
+            content: "{{ item.body }}"
+          loop:
+            - name: mydocker-cert-renew.service
+              body: |
+                [Unit]
+                Description=Renew the MyDocker wildcard certificate
+                After=docker.service
+                Requires=docker.service
+                OnFailure=mydocker-cert-failed.service
+
+                [Service]
+                Type=oneshot
+                ExecStart=/usr/local/bin/mydocker-cert
+            # Nobody reads a timer's output, so a failure that exists only in the journal
+            # does not exist. This records every failed attempt in one plain file that
+            # `make diagnose` collects, so the history is there when someone does look. It
+            # is the record, not the alarm: the alarm is scripts/check_certificates.sh,
+            # which reads the certificate actually being served rather than what this
+            # script believes about itself.
+            #
+            # No '%' may appear in ExecStart. systemd expands specifiers before the shell
+            # ever sees the line and %s is one of them, the invoking user's shell, so a
+            # printf format string would be rewritten to "/bin/sh renewal attempt failed"
+            # and silently drop the timestamp this log exists to record. `echo` with a
+            # command substitution avoids the character altogether.
+            - name: mydocker-cert-failed.service
+              body: |
+                [Unit]
+                Description=Record a failed MyDocker certificate renewal
+
+                [Service]
+                Type=oneshot
+                ExecStart=/bin/sh -c 'echo "$(date -Is) renewal attempt failed; run make status" >> {{ lego_root }}/renewal-failures.log'
+            - name: mydocker-cert-renew.timer
+              body: |
+                [Unit]
+                Description=Daily MyDocker certificate renewal check
+
+                [Timer]
+                OnCalendar=daily
+                RandomizedDelaySec=6h
+                Persistent=true
+
+                [Install]
+                WantedBy=timers.target
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: enable the renewal timer
+          ansible.builtin.systemd:
+            name: mydocker-cert-renew.timer
+            enabled: true
+            state: started
+            daemon_reload: true

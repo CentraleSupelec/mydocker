@@ -1,0 +1,10 @@
+# Contributing
+
+Contributions are welcome! To make changes:
+
+1. Fork this repository.
+2. Add or update files in a feature branch.
+3. Ensure Ansible playbooks pass `ansible-lint` and the CI render check succeeds.
+4. Submit a pull request and describe your changes.
+
+Please respect the MIT license and maintain existing coding style.

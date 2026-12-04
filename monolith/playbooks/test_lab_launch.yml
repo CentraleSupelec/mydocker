@@ -1,0 +1,185 @@
+---
+# MyDocker monolith -- M3 end-to-end lab-launch smoke test.
+#
+# Proves the full student journey on a single-host deploy: login through whichever
+# provider auth_mode selects -> app JWT ->
+# seed a throwaway course/session/enrollment -> POST /docker/initGetContainer ->
+# Go docker-api launches a lab swarm service -> assert it is routable both on its
+# published host port and via its Caddy wildcard subdomain (cert-verified).
+#
+# Self-contained + re-runnable: it deletes and reseeds its own "M3 Smoke" course and
+# force-recreates the lab each run, and (unless -e m3_keep=true) tears the lab down at
+# the end. Requires a deployed stack (the auth provider + backend + docker-api + caddy +
+# postgres). lab_user must exist in keycloak_users under oidc, cas_users under cas.
+# It verifies TLS against the probe bundle it builds below, which covers both the
+# ACME-issued apex hostnames and the self-signed lab wildcard - this test needs both,
+# since it logs in through cas_domain or keycloak_domain and then opens a lab under
+# *.run_domain.
+#
+# Run: ./scripts/run_ansible.sh playbooks/test_lab_launch.yml
+- name: M3 lab-launch end-to-end smoke test
+  hosts: mydocker
+  become: true
+  gather_facts: false
+  vars:
+    cas_fqdn: "{{ cas_domain }}"
+    run_fqdn: "{{ monolith_fqdn }}"
+    svc_url: "https://{{ monolith_fqdn }}/loginAccept"
+    ca_path: "{{ certificate_path | default('/certs/secret/cert') }}/probe-ca.pem"
+    pg_user: "{{ postgres_user | default('thuv') }}"
+    pg_db: "{{ postgres_db | default('mydocker') }}"
+    lab_image: "nginx:alpine"
+    lab_user: cassuser
+    # Read from the provider's list, so changing cassuser's password (make preflight warns
+    # about "Mellon") does not break this test.
+    lab_pass: >-
+      {{ ((keycloak_users | default([]) | selectattr('username', 'equalto', lab_user)
+           | map(attribute='password') | list) if auth_mode == 'oidc' else
+          (cas_users | default([]) | select('match', '^' ~ (lab_user | regex_escape) ~ '::')
+           | map('regex_replace', '^[^:]*::', '') | list)) | first | default('Mellon') }}
+    m3_keep: false
+
+  tasks:
+    - name: ensure the TLS probe CA bundle exists
+      ansible.builtin.include_tasks: tasks/tls_probe_bundle.yml
+
+    - name: locate postgres container
+      ansible.builtin.shell: docker ps -qf name=mydocker_postgres | head -n1
+      register: m3_pg
+      changed_when: false
+
+    - name: assert postgres present
+      ansible.builtin.assert:
+        that: m3_pg.stdout | length > 0
+        fail_msg: "postgres container not found; is the stack deployed?"
+
+    - name: pre-clean stale M3 lab services from prior/aborted runs (before reseed drops the rows)
+      ansible.builtin.include_tasks: tasks/m3_teardown_labs.yml
+
+    - name: log in as the launcher through the provider auth_mode selects
+      ansible.builtin.include_tasks: tasks/auth_app_jwt.yml
+      vars:
+        auth_username: "{{ lab_user }}"
+        auth_password: "{{ lab_pass }}"
+
+    - name: resolve launcher user id
+      ansible.builtin.shell: >
+        docker exec {{ m3_pg.stdout }} psql -U {{ pg_user }} -d {{ pg_db }} -tAc
+        "select id from users where username='{{ lab_user }}'"
+      register: m3_uid
+      changed_when: false
+      failed_when: m3_uid.stdout | trim | length == 0
+
+    - name: (re)seed throwaway course + session + port + enrollment
+      ansible.builtin.shell: |
+        docker exec -i {{ m3_pg.stdout }} psql -U {{ pg_user }} -d {{ pg_db }} -v ON_ERROR_STOP=1 <<'SQL'
+        DO $do$
+        DECLARE uid bigint := (SELECT id FROM users WHERE username='{{ lab_user }}');
+                cid bigint; sid bigint;
+        BEGIN
+          DELETE FROM users_courses uc USING courses c WHERE uc.course_id=c.id AND c.title='M3 Smoke';
+          DELETE FROM ports p USING courses c WHERE p.course_id=c.id AND c.title='M3 Smoke';
+          DELETE FROM course_sessions cs USING courses c WHERE cs.course_id=c.id AND c.title='M3 Smoke';
+          DELETE FROM courses WHERE title='M3 Smoke';
+          INSERT INTO courses
+            (title,description,docker_image,command,compute_type_id,user_id,status,visible,
+             save_student_work,allow_student_to_submit,use_student_volume,external_access,
+             shutdown_after_minutes,warn_shutdown_minutes,number_of_users)
+          VALUES ('M3 Smoke','m3 smoke lab','{{ lab_image }}','',1,uid,'READY',true,
+             false,false,false,false,0,0,0)
+          RETURNING id INTO cid;
+          INSERT INTO course_sessions
+            (course_id,start_date_time,end_date_time,block_container_creation_before_start_time,
+             destroy_container_after_end_time,student_number)
+          VALUES (cid, now()-interval '1 hour', now()+interval '4 hours', false, false, 1)
+          RETURNING id INTO sid;
+          INSERT INTO ports (connection_type,description,map_port,course_id,required_to_access_container)
+          VALUES ('HTTP','web',80,cid,true);
+          INSERT INTO users_courses (course_id,user_id) VALUES (cid,uid);
+          RAISE NOTICE 'M3SEED cid=% sid=%', cid, sid;
+        END
+        $do$;
+        SQL
+      register: m3_seed
+      changed_when: true
+
+    - name: extract seeded course + session ids
+      ansible.builtin.set_fact:
+        m3_cid: "{{ (m3_seed.stderr | regex_search('cid=[0-9]+')).split('=')[1] }}"
+        m3_sid: "{{ (m3_seed.stderr | regex_search('sid=[0-9]+')).split('=')[1] }}"
+
+    - name: assert seed ids parsed
+      ansible.builtin.assert:
+        that:
+          - m3_cid | int > 0
+          - m3_sid | int > 0
+        fail_msg: "could not parse seeded ids from: {{ m3_seed.stderr }}"
+
+    - name: launch lab (POST /docker/initGetContainer, force recreate)
+      ansible.builtin.shell: |
+        set -uo pipefail
+        curl -s -o /dev/null -w "%{http_code}" --cacert "{{ ca_path }}" \
+          --resolve "{{ run_fqdn }}:443:127.0.0.1" \
+          -X POST -H "Authorization: Bearer {{ auth_app_jwt }}" \
+          "https://{{ run_fqdn }}/api/docker/initGetContainer/{{ m3_sid }}?forceRecreate=true&updateLastStartDate=true"
+      args:
+        executable: /bin/bash
+      register: m3_launch
+      changed_when: true
+      failed_when: m3_launch.stdout not in ['200','201','202']
+
+    - name: wait for lab service {{ m3_uid.stdout | trim }}-{{ m3_cid }} to reach 1/1
+      ansible.builtin.shell: >
+        docker service ls --filter name={{ m3_uid.stdout | trim }}-{{ m3_cid }} --format '{% raw %}{{.Replicas}}{% endraw %}'
+      register: m3_replicas
+      changed_when: false
+      retries: 30
+      delay: 5
+      until: m3_replicas.stdout == '1/1'
+
+    - name: discover lab Caddy subdomain from service label
+      ansible.builtin.shell: >
+        docker service inspect {{ m3_uid.stdout | trim }}-{{ m3_cid }}
+        | grep -oE '"caddy_0": "[^"]+"' | head -1 | sed 's/.*: "//; s/"//'
+      register: m3_domain
+      changed_when: false
+      failed_when: m3_domain.stdout | trim | length == 0
+
+    - name: assert lab reachable via Caddy wildcard subdomain (cert-verified)
+      # Poll: caddy-docker-proxy discovers the new lab on a 30s interval, and nginx needs a
+      # moment to serve, so the route 503s briefly right after the service reaches 1/1.
+      ansible.builtin.shell: >
+        curl -sS --cacert "{{ ca_path }}"
+        --resolve "{{ m3_domain.stdout | trim }}:443:127.0.0.1"
+        -o /dev/null -w "%{http_code}"
+        "https://{{ m3_domain.stdout | trim }}/"
+      register: m3_route
+      changed_when: false
+      retries: 24
+      delay: 5
+      until: m3_route.stdout == '200'
+
+    - name: M3 smoke result
+      ansible.builtin.debug:
+        msg: >-
+          M3 GREEN: login via {{ auth_provider }}, launch HTTP {{ m3_launch.stdout }},
+          lab {{ m3_uid.stdout | trim }}-{{ m3_cid }} 1/1,
+          route https://{{ m3_domain.stdout | trim }}/ -> HTTP {{ m3_route.stdout }}
+
+    - name: teardown lab service (unless m3_keep=true)
+      ansible.builtin.shell: docker service rm {{ m3_uid.stdout | trim }}-{{ m3_cid }}
+      register: m3_teardown
+      changed_when: m3_teardown.rc == 0
+      failed_when: false
+      when: not (m3_keep | bool)
+
+    - name: teardown throwaway course rows (unless m3_keep=true)
+      ansible.builtin.shell: |
+        docker exec -i {{ m3_pg.stdout }} psql -U {{ pg_user }} -d {{ pg_db }} -v ON_ERROR_STOP=1 <<'SQL'
+        DELETE FROM users_courses uc USING courses c WHERE uc.course_id=c.id AND c.title='M3 Smoke';
+        DELETE FROM ports p USING courses c WHERE p.course_id=c.id AND c.title='M3 Smoke';
+        DELETE FROM course_sessions cs USING courses c WHERE cs.course_id=c.id AND c.title='M3 Smoke';
+        DELETE FROM courses WHERE title='M3 Smoke';
+        SQL
+      changed_when: true
+      when: not (m3_keep | bool)

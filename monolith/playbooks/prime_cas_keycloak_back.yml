@@ -1,0 +1,361 @@
+---
+# playbooks/prime_cas_keycloak_back.yml
+# Idempotent priming for CAS, Keycloak and backend admin role assignment.
+# All tasks are guarded by `when` conditions and are no-ops unless the operator
+# enables the corresponding variables in inventory/group_vars.
+
+- name: Prime CAS, Keycloak and backend admin
+  hosts: mydocker
+  become: yes
+  gather_facts: false
+
+  # No play `vars:` for back_admin_username/back_admin_password: play vars beat
+  # inventory/group_vars, so the casadmin/Mellon pair that stood here silently replaced
+  # whatever all.yml said. all.yml defines both; -e on the make line overrides them.
+
+  tasks:
+    # `make admin` runs this playbook on its own, so it builds its own probe bundle. The
+    # CAS login below is a real TLS client against the ACME-served cas hostname, which
+    # ca.crt does not cover.
+    - name: ensure the TLS probe CA bundle exists
+      ansible.builtin.include_tasks: tasks/tls_probe_bundle.yml
+
+    # The `| bool` on every create_* conditional below is load-bearing, not tidying.
+    # ansible-core 2.21 requires a `when:` to evaluate to a real boolean, and an extra
+    # var passed on the command line (`-e create_back_admin=true`) arrives as the
+    # STRING "true" -- which is exactly how the docs tell operators to invoke this.
+    # Without the filter the run dies with "Conditionals must have a boolean result".
+    # It fails asymmetrically, which is what makes it confusing: a conditional ending
+    # in `and not ansible_check_mode` is coerced to boolean by the `and` and works, so
+    # the SQL task ran fine while the report task right after it blew up. Caught live
+    # 2026-08-25.
+    - name: Show priming plan (debug)
+      debug:
+        msg: "Priming plan: create_cas_admin={{ create_cas_admin | default(false) }} create_back_admin={{ create_back_admin | default(false) }} back_admin_username={{ back_admin_username }}"
+
+    - name: Create CAS admin user (example, idempotent)
+      uri:
+        url: "{{ cas_api_url }}"
+        method: POST
+        body_format: json
+        body:
+          username: "{{ cas_admin_username }}"
+          password: "{{ cas_admin_password }}"
+          attributes: {}
+        status_code: [200,201,409]
+        validate_certs: no
+      when: create_cas_admin | default(false) | bool and (cas_api_url | default('') | length > 0) and not ansible_check_mode
+
+    # The Keycloak user task that stood here has been removed rather than left disabled.
+    # deploy_keycloak.yml owns the realm, the client and the users now, and reapplies them on
+    # every run; a second writer would be reverted by the next bootstrap. It could not have
+    # worked in any case: it sent HTTP basic credentials to the admin REST API, which only
+    # accepts a bearer token, and it was unreachable behind an empty keycloak_api_base.
+
+    # `make admin USER=marie` must work for an account the teacher added in step 4, whose
+    # password is already in keycloak_users (or cas_users). Using back_admin_password for every
+    # user made any account but casadmin fail. Order: PASS= on the make line (read from the
+    # environment, so special characters survive), then the provider's user list, then
+    # back_admin_password.
+    - name: Read the admin account's password from the make line or the user list
+      ansible.builtin.set_fact:
+        back_admin_given_password: "{{ lookup('env', 'MONOLITH_ADMIN_PASS') }}"
+        back_admin_listed_passwords: >-
+          {{ (keycloak_users | default([]) | selectattr('username', 'equalto', back_admin_username)
+              | map(attribute='password') | list)
+             if auth_mode == 'oidc' else
+             (cas_users | default([]) | select('match', '^' ~ (back_admin_username | regex_escape) ~ '::')
+              | map('regex_replace', '^[^:]*::', '') | list) }}
+      no_log: true
+      when: create_back_admin | default(false) | bool
+
+    # `make admin` passes back_admin_strict=true and always tries, so a wrong name gets a clear
+    # refusal. scripts/prime.sh (prime_environment.yml, create_back_admin: true in all.yml) logs
+    # in as back_admin_username (casadmin); if the teacher removed that account from the list,
+    # priming goes on without an administrator and says so instead of stopping. `make install`
+    # does not run this play.
+    - name: Pick the password, and whether to log in at all
+      ansible.builtin.set_fact:
+        back_admin_login_password: >-
+          {{ back_admin_given_password if back_admin_given_password | length > 0 else
+             (back_admin_listed_passwords + [back_admin_password | default('Mellon')]) | first }}
+        back_admin_proceed: >-
+          {{ back_admin_given_password | length > 0 or back_admin_listed_passwords | length > 0
+             or back_admin_strict | default(false) | bool }}
+      no_log: true
+      when: create_back_admin | default(false) | bool
+
+    - name: Say that no administrator was made
+      ansible.builtin.debug:
+        msg: >-
+          {{ back_admin_username }} is not in {{ 'keycloak_users' if auth_mode == 'oidc' else 'cas_users' }},
+          so no administrator was made. Once the install is done, run:
+          make admin USER=<your username from that list>
+      when:
+        - create_back_admin | default(false) | bool
+        - not back_admin_proceed | default(false) | bool
+
+    # Passwords reach the login scripts through root-only files, never through `environment:`
+    # or a command line: Ansible writes environment values into the command it runs (visible
+    # with -vvv and in `ps` on the VM, no_log or not), and curl arguments are in `ps` too.
+    - name: Make a root-only directory for the login passwords
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: .admin-login
+      register: back_admin_scratch
+      when:
+        - create_back_admin | default(false) | bool
+        - back_admin_proceed | default(false) | bool
+        - not ansible_check_mode
+
+    - name: Write the login passwords where only root can read them
+      ansible.builtin.copy:
+        content: "{{ item.value }}"
+        dest: "{{ back_admin_scratch.path }}/{{ item.name }}"
+        mode: "0600"
+      loop:
+        - {name: user, value: "{{ back_admin_login_password }}"}
+        - {name: kcadmin, value: "{{ keycloak_admin_password | default('') }}"}
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+      when:
+        - create_back_admin | default(false) | bool
+        - back_admin_proceed | default(false) | bool
+        - not ansible_check_mode
+
+    - name: Provision the backend admin row via a real CAS login (idempotent)
+      # The backend creates a user row only on first successful CAS login - there is no
+      # API to create one. So the promote SQL below could never match on a fresh install:
+      # it reported "UPDATE 0" and the hint blamed the operator for not logging in, when
+      # in fact the shipped back_admin_username did not exist in cas_users at all and so
+      # could never log in.
+      #
+      # This performs the same three-step CAS REST flow the lab-launch smoke test uses
+      # (TGT -> service ticket -> backend /api/auth/cas/<ST>), which is what materialises
+      # the row. --resolve keeps the request on the local Caddy, and the probe bundle
+      # trusts both the self-signed wildcard and the ACME-issued apex names, so this works
+      # before any public DNS is in place and in either certificate mode.
+      #
+      # Idempotent: logging in again for an existing user is a no-op on the row.
+      #
+      # The username comes through the environment, the password through a root-only file
+      # (`name@file` makes curl read and urlencode it): neither is templated into the script,
+      # and the password never reaches a command line.
+      environment:
+        BACK_ADMIN_USER: "{{ back_admin_username }}"
+        BACK_ADMIN_PWFILE: "{{ back_admin_scratch.path | default('') }}/user"
+      ansible.builtin.shell: |
+        set -u
+        CA="{{ ca_path | default(certificate_path ~ '/probe-ca.pem') }}"
+        CAS="{{ cas_domain }}"
+        RUN="{{ run_domain }}"
+        SVC="https://{{ run_domain }}/loginAccept"
+        TGT=$(curl -s --cacert "$CA" --resolve "$CAS:443:127.0.0.1" \
+          --data-urlencode "username=$BACK_ADMIN_USER" \
+          --data-urlencode "password@$BACK_ADMIN_PWFILE" \
+          -D - -o /dev/null "https://$CAS/cas/v1/tickets" \
+          | tr -d '\r' | sed -n 's#^[Ll]ocation: ##p')
+        [ -z "$TGT" ] && { echo "NO_TGT: CAS rejected $BACK_ADMIN_USER - is it in cas_users?"; exit 10; }
+        ST=$(curl -s --cacert "$CA" --resolve "$CAS:443:127.0.0.1" -X POST --data-urlencode "service=$SVC" "$TGT")
+        case "$ST" in ST-*) ;; *) echo "NO_ST: $ST"; exit 11;; esac
+        JWT=$(curl -s --cacert "$CA" --resolve "$RUN:443:127.0.0.1" -G --data-urlencode "serviceURL=$SVC" "https://$RUN/api/auth/cas/$ST")
+        # Shape-check, not just non-empty: on a ticket-validation failure the backend
+        # answers HTTP 200 with a plain-text error body, which would otherwise read as success.
+        case "$JWT" in
+          eyJ*.*.*) echo "LOGIN_OK: row provisioned for $BACK_ADMIN_USER" ;;
+          *) echo "NO_JWT: ${JWT:0:120}"; exit 12 ;;
+        esac
+      register: back_admin_login
+      changed_when: "'LOGIN_OK' in back_admin_login.stdout"
+      failed_when: false
+      # Defaulted off in OIDC mode: there is no CAS login to make, and an attempt would fail
+      # noisily on an install that is working correctly.
+      when: create_back_admin | default(false) | bool and back_admin_proceed | default(false) | bool and provision_back_admin_via_cas | default(auth_mode == 'cas') | bool and not ansible_check_mode
+
+    - name: Report the admin CAS login result
+      debug:
+        msg: "admin CAS login: {{ back_admin_login.stdout | default('(skipped)') | trim }}"
+      when: create_back_admin | default(false) | bool and back_admin_proceed | default(false) | bool and provision_back_admin_via_cas | default(auth_mode == 'cas') | bool
+
+    - name: Provision the backend admin row via a real OIDC login (idempotent)
+      # The same problem as CAS, with no CAS to solve it: the backend creates a user row only
+      # on a successful login, so under auth_mode: oidc the promotion SQL below has nothing to
+      # promote and reports UPDATE 0 forever. An install would have a teacher role and no
+      # administrator, and no way to make one without a person opening a browser.
+      #
+      # Direct access grants are disabled on the mydocker client on purpose: it is a public
+      # browser client and a password grant is not how anyone should log in. They are enabled
+      # here for the length of one token and turned off again in the same script, including on
+      # failure. deploy_keycloak.yml reasserts `false` on every run, so a crash between the two
+      # is corrected by the next bootstrap rather than left open indefinitely.
+      # No credential is templated into the script text: a password in a double-quoted Bash
+      # string is read by the shell before curl sees it. Usernames come through the
+      # environment; both passwords through root-only files read by curl's `name@file`, so
+      # neither reaches the command Ansible runs nor a curl command line (both are in `ps`).
+      # The JSON bodies are built by python3 for the same reason.
+      environment:
+        KC_ADMIN_USER: "{{ keycloak_admin_user }}"
+        KC_ADMIN_PWFILE: "{{ back_admin_scratch.path | default('') }}/kcadmin"
+        BACK_ADMIN_USER: "{{ back_admin_username }}"
+        BACK_ADMIN_PWFILE: "{{ back_admin_scratch.path | default('') }}/user"
+        KC_CLIENT_ID: "{{ keycloak_client_id }}"
+      ansible.builtin.shell: |
+        set -u
+        KC=http://127.0.0.1:{{ keycloak_http_port }}
+        REALM="{{ keycloak_app_realm }}"
+        RUN="{{ run_domain }}"
+        CA="{{ ca_path | default(certificate_path ~ '/probe-ca.pem') }}"
+
+        admin_token() {
+          curl -s -d "client_id=admin-cli" -d "grant_type=password" \
+               --data-urlencode "username=$KC_ADMIN_USER" \
+               --data-urlencode "password@$KC_ADMIN_PWFILE" \
+               "$KC/realms/master/protocol/openid-connect/token" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("access_token",""))'
+        }
+        T=$(admin_token)
+        [ -z "$T" ] && { echo "NO_ADMIN_TOKEN: Keycloak refused the admin account"; exit 20; }
+
+        CID=$(curl -s -H "Authorization: Bearer $T" \
+              -G --data-urlencode "clientId=$KC_CLIENT_ID" "$KC/admin/realms/$REALM/clients" \
+          | python3 -c 'import json,sys; c=json.load(sys.stdin); print(c[0]["id"] if c else "")')
+        [ -z "$CID" ] && { echo "NO_CLIENT: $KC_CLIENT_ID not in realm $REALM"; exit 21; }
+
+        # --fail-with-body, not plain -s: curl exits 0 on a 401 or a 500 as happily as on a
+        # 204, so the previous version could leave the password grant ENABLED on a public
+        # client while the play ended green. A cleanup that cannot fail is the worst kind here.
+        set_direct_grants() {
+          curl -sS --fail-with-body -o /dev/null -X PUT \
+            -H "Authorization: Bearer $T" -H "Content-Type: application/json" \
+            -d "{\"directAccessGrantsEnabled\":$1}" "$KC/admin/realms/$REALM/clients/$CID"
+        }
+        read_direct_grants() {
+          curl -sS --fail-with-body -H "Authorization: Bearer $T" \
+            "$KC/admin/realms/$REALM/clients/$CID" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("directAccessGrantsEnabled"))'
+        }
+        # Restores the client whichever way the script leaves, including a failed token request,
+        # keeps the original exit status when cleanup succeeds, and reads the state back rather
+        # than trusting the write: this is the one thing that must not be assumed.
+        restore_direct_grants() {
+          rc=$?
+          if ! set_direct_grants false; then
+            echo "GRANT_CLEANUP_FAILED: could not disable direct access grants on $KC_CLIENT_ID"
+            exit 30
+          fi
+          if [ "$(read_direct_grants)" != "False" ]; then
+            echo "GRANT_STILL_ENABLED: $KC_CLIENT_ID still accepts password grants"
+            exit 31
+          fi
+          exit $rc
+        }
+        trap restore_direct_grants EXIT
+        if ! set_direct_grants true; then
+          echo "NO_GRANT_ENABLE: could not enable the direct grant for one token"
+          exit 24
+        fi
+
+        AT=$(curl -s -d "grant_type=password" -d "scope=openid profile email" \
+             --data-urlencode "client_id=$KC_CLIENT_ID" \
+             --data-urlencode "username=$BACK_ADMIN_USER" \
+             --data-urlencode "password@$BACK_ADMIN_PWFILE" \
+             "$KC/realms/$REALM/protocol/openid-connect/token" \
+          | python3 -c 'import json,sys; print(json.load(sys.stdin).get("access_token",""))')
+        [ -z "$AT" ] && { echo "NO_USER_TOKEN: Keycloak refused the login for $BACK_ADMIN_USER. Check that $BACK_ADMIN_USER is in keycloak_users with that password, or give it on the command line: make admin USER=$BACK_ADMIN_USER PASS='their-password'"; exit 22; }
+
+        BODY=$(AT="$AT" python3 -c 'import json,os; print(json.dumps({"accessToken": os.environ["AT"]}))')
+        JWT=$(curl -s --cacert "$CA" --resolve "$RUN:443:127.0.0.1" \
+              -H "Content-Type: application/json" \
+              --data-binary "$BODY" "https://$RUN/api/auth/oidc/")
+        # Shape-checked like the CAS branch: a rejected token still returns HTTP 200 with a
+        # plain-text body, which reads as success to anything testing for non-empty output.
+        case "$JWT" in
+          eyJ*.*.*) echo "LOGIN_OK: row provisioned for $BACK_ADMIN_USER" ;;
+          *) echo "NO_JWT: ${JWT:0:120}"; exit 23 ;;
+        esac
+      args:
+        executable: /bin/bash
+      register: back_admin_oidc_login
+      changed_when: "'LOGIN_OK' in back_admin_oidc_login.stdout"
+      # Never fails here: no_log hides the whole result of a failed task, so the reason printed
+      # by the script never reached the screen. The report task below prints stdout (which holds
+      # no credential), and the stop task after it fails the run. A silent failure is still worse
+      # than a stop: the SQL below would find no user and the run would end green with no
+      # administrator.
+      failed_when: false
+      no_log: true
+      when:
+        - create_back_admin | default(false) | bool
+        - back_admin_proceed | default(false) | bool
+        - provision_back_admin_via_oidc | default(auth_mode == 'oidc') | bool
+        - not ansible_check_mode
+
+    # Both login tasks above never fail, so this always runs before anything can stop the play.
+    - name: Remove the login passwords
+      ansible.builtin.file:
+        path: "{{ back_admin_scratch.path }}"
+        state: absent
+      when: back_admin_scratch.path is defined
+
+    - name: Report the admin OIDC login result
+      debug:
+        msg: "admin OIDC login: {{ back_admin_oidc_login.stdout | default('(skipped)') | trim }}"
+      when:
+        - create_back_admin | default(false) | bool
+        - back_admin_proceed | default(false) | bool
+        - provision_back_admin_via_oidc | default(auth_mode == 'oidc') | bool
+
+    - name: Stop when the admin OIDC login failed
+      ansible.builtin.fail:
+        msg: "{{ back_admin_oidc_login.stdout | default('') | trim }}"
+      when:
+        - create_back_admin | default(false) | bool
+        - back_admin_proceed | default(false) | bool
+        - provision_back_admin_via_oidc | default(auth_mode == 'oidc') | bool
+        - not ansible_check_mode
+        - back_admin_oidc_login.rc | default(0) != 0
+
+    - name: Make backend user admin via Postgres (idempotent)
+      ansible.builtin.shell: |
+        PG_CONTAINER=$(docker ps --filter name=postgres -q | head -n1)
+        if [ -z "$PG_CONTAINER" ]; then
+          echo "No postgres container found; skipping"
+          exit 0
+        fi
+        # -d is REQUIRED: without it psql connects to database "thuv" (= the role name), which
+        # does not exist; app data lives in the '{{ postgres_db | default('mydocker') }}' DB.
+        # Adds a ROLE_ADMIN row and keeps the user's other roles. An UPDATE of users_roles
+        # rewrote every row of the user, so a teacher ended with duplicate ROLE_ADMIN rows and no
+        # ROLE_USER. users_roles has no primary key, hence the NOT EXISTS. The SELECT prints the
+        # user's roles afterwards: "(0 rows)" means the login task above could not create the row.
+        docker exec "$PG_CONTAINER" psql -U {{ postgres_user | default('thuv') }} -d {{ postgres_db | default('mydocker') }} -v ON_ERROR_STOP=1 \
+          -c "INSERT INTO users_roles (user_id, role_id) SELECT u.id, r.id FROM users u, roles r WHERE u.username = '{{ back_admin_username }}' AND r.name = 'ROLE_ADMIN' AND NOT EXISTS (SELECT 1 FROM users_roles x WHERE x.user_id = u.id AND x.role_id = r.id);" \
+          -c "SELECT u.username, string_agg(r.name, ',' ORDER BY r.name) AS roles FROM users u JOIN users_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id WHERE u.username = '{{ back_admin_username }}' GROUP BY u.username;"
+      register: back_admin_sql
+      when: create_back_admin | default(false) | bool and back_admin_proceed | default(false) | bool and not ansible_check_mode
+
+    - name: Report backend admin SQL result
+      debug:
+        msg: "backend admin SQL output: {{ (back_admin_sql.stdout if (back_admin_sql is defined and back_admin_sql.stdout is defined) else (back_admin_sql.msg if (back_admin_sql is defined and back_admin_sql.msg is defined) else '')) }}"
+      when: create_back_admin | default(false) | bool and back_admin_proceed | default(false) | bool
+
+    - name: "Hint: what (0 rows) means"
+      # With a login task above, "(0 rows)" does not mean "log in and re-run" - the login just
+      # happened. It means back_admin_username is not an account the configured provider
+      # knows, so no row could be created. The account list differs by provider, and naming
+      # cas_users to someone running OIDC sends them to edit a variable that has nothing to do
+      # with their install.
+      debug:
+        msg: >-
+          If the SQL above shows (0 rows), '{{ back_admin_username }}'
+          {% if auth_mode == 'oidc' %}
+          is not in keycloak_users ({{ keycloak_users | default([]) | map(attribute='username') | join(', ') }}),
+          so Keycloak could not authenticate it
+          {% else %}
+          is not in cas_users ({{ cas_users | default([]) | map('regex_replace', '::.*', '') | list | join(', ') }}),
+          so CAS could not authenticate it
+          {% endif %}
+          and the backend never created the row. Add the user to that list, or set
+          back_admin_username to one that exists.
+      when: create_back_admin | default(false) | bool and back_admin_proceed | default(false) | bool

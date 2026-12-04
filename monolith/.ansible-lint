@@ -1,0 +1,12 @@
+# ansible-lint configuration
+# 'min' profile enforces the bare minimum: YAML validity and task syntax.
+# 'basic' and higher add style rules (name casing, FQCN, etc.) that are
+# not yet applied consistently across this codebase.
+profile: min
+
+# Silence deprecation noise from ansible-core
+warn_list:
+  - experimental
+
+# Skip rules that require a full Ansible inventory to resolve
+skip_list: []

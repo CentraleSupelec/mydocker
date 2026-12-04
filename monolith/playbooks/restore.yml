@@ -1,0 +1,91 @@
+---
+# playbooks/restore.yml
+# Teacher-facing restore: uploads a local archive to the VM and runs
+# scripts/restore_monolith.sh against it. Invoked by `make restore ARCHIVE=...`.
+#
+# Restore order is NOT the reverse of backup order, so this playbook takes a MODE:
+#
+#   make restore ARCHIVE=path MODE=certs   # before installing: certificates only, so
+#                                          # Caddy reuses them and issues nothing
+#   make restore ARCHIVE=path MODE=data    # after installing: database, registry,
+#                                          # student data, images
+#   make restore ARCHIVE=path              # everything, on a host already running
+#
+# Restoring OVERWRITES existing data. The database restore replaces roles and databases
+# wholesale.
+
+- name: Restore a MyDocker monolith backup
+  hosts: mydocker
+  become: true
+  gather_facts: false
+
+  vars:
+    restore_mode: all
+
+  tasks:
+    - name: Require an archive path
+      ansible.builtin.assert:
+        that:
+          - restore_archive is defined
+          - restore_archive | length > 0
+        fail_msg: "Pass the archive: make restore ARCHIVE=~/mydocker-backups/mydocker-backup-<ts>.tar.gz"
+
+    - name: Check the archive exists on the workstation
+      ansible.builtin.stat:
+        path: "{{ restore_archive }}"
+      register: local_archive
+      delegate_to: localhost
+      become: false
+
+    - name: Assert the archive is readable
+      ansible.builtin.assert:
+        that: local_archive.stat.exists
+        fail_msg: "No such archive: {{ restore_archive }}"
+
+    - name: Validate the mode
+      ansible.builtin.assert:
+        that: restore_mode in ['all', 'certs', 'data']
+        fail_msg: "MODE must be one of: all, certs, data (got '{{ restore_mode }}')"
+
+    - name: Copy the restore script to the VM
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/restore_monolith.sh"
+        dest: /root/restore_monolith.sh
+        mode: "0755"
+
+    - name: Upload the archive
+      ansible.builtin.copy:
+        src: "{{ restore_archive }}"
+        dest: "/root/{{ restore_archive | basename }}"
+        mode: "0600"
+
+    - name: Upload the checksum when present
+      # Without it the restore script warns that integrity is unverified rather than
+      # refusing, so a missing sidecar is a downgrade, not a failure.
+      ansible.builtin.copy:
+        src: "{{ restore_archive }}.sha256"
+        dest: "/root/{{ restore_archive | basename }}.sha256"
+        mode: "0600"
+      failed_when: false
+
+    - name: Run the restore
+      ansible.builtin.shell: >
+        /root/restore_monolith.sh /root/{{ restore_archive | basename }} -y
+        {{ '--certs-only' if restore_mode == 'certs' else ('--data-only' if restore_mode == 'data' else '') }}
+        --expect-sans {{ ('*.' ~ base_domain ~ ',*.' ~ run_domain) | quote }}
+      register: restore_run
+      changed_when: "'Restore finished' in restore_run.stdout or 'Certificates restored' in restore_run.stdout"
+
+    - name: Show the restore output
+      ansible.builtin.debug:
+        msg: "{{ restore_run.stdout_lines }}"
+
+    - name: Remove the uploaded archive from the VM
+      # It is a copy of something the operator already holds locally, and leaving private
+      # keys lying in /root is how they get forgotten.
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/root/{{ restore_archive | basename }}"
+        - "/root/{{ restore_archive | basename }}.sha256"

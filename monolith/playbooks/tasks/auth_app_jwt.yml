@@ -1,0 +1,175 @@
+---
+# Log a user in through whichever provider auth_mode selects, and publish the application
+# JWT as `auth_app_jwt`.
+#
+# One seam, two implementations. Before this existed the smoke tests logged in through CAS
+# in their own copied-out shell, so they kept passing after the shipped default became oidc
+# while proving a path no student takes. Anything that needs a logged-in user includes this
+# file and reads auth_app_jwt; nothing else should learn how to log in.
+#
+# Callers set:
+#   auth_username / auth_password   the account, which must exist in the provider that
+#                                   auth_mode selects (keycloak_users or cas_users)
+#   ca_path                         TLS probe bundle, see tasks/tls_probe_bundle.yml
+# and read auth_app_jwt afterwards. auth_provider says which path produced it.
+#
+# The login tasks run with no_log: a password reaches them and a token comes back, and both
+# would otherwise be printed on any failure. What a failure needs instead is written to a
+# report under a private scratch directory, which carries neither, is shown by the task
+# after it, and is removed before the assert.
+
+- name: create a private directory for this login's scratch files
+  # mkdtemp, not a fixed path: a root-written /tmp/auth_login_report.txt is a name any
+  # local user can pre-create as a symlink, pointing a root write wherever they like, and
+  # it leaves the previous run's report lying around between runs.
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: mydocker-auth-
+  register: auth_scratch
+  changed_when: false
+
+- name: restrict the scratch directory to root
+  ansible.builtin.file:
+    path: "{{ auth_scratch.path }}"
+    mode: "0700"
+  changed_when: false
+
+- name: name this login's report and credential files
+  ansible.builtin.set_fact:
+    auth_login_report: "{{ auth_scratch.path }}/report.txt"
+    auth_password_file: "{{ auth_scratch.path }}/password"
+
+- name: log in through CAS and exchange the ticket for an application JWT
+  when: auth_mode == 'cas'
+  block:
+    - name: write the password where only root can read it
+      ansible.builtin.copy:
+        content: "{{ auth_password }}"
+        dest: "{{ auth_password_file }}"
+        mode: "0600"
+      changed_when: false
+      no_log: true
+
+    - name: obtain app JWT via CAS (REST login -> service ticket -> backend /auth/cas)
+      # The username arrives in the environment and the password in a root-only file, so
+      # neither is templated into the script and neither reaches a command line: a password
+      # holding a `$`, a backtick or a quote would be read by the shell before curl sees it,
+      # and argv is readable by every process on the host through /proc.
+      ansible.builtin.shell: |
+        set -uo pipefail
+        CA="{{ ca_path }}"; CAS="{{ cas_domain }}"; RUN="{{ monolith_fqdn }}"
+        SVC="https://{{ monolith_fqdn }}/loginAccept"
+        REPORT="{{ auth_login_report }}"; PWFILE="{{ auth_password_file }}"
+        : > "$REPORT"; chmod 600 "$REPORT"
+        # `name@file` makes curl read the value out of the file and urlencode it, so the
+        # password never appears in a command line, which every process on the host can
+        # read through /proc.
+        TGT=$(curl -sS --cacert "$CA" --resolve "$CAS:443:127.0.0.1" \
+          -X POST --data-urlencode "username=$AUTH_USERNAME" --data-urlencode "password@$PWFILE" \
+          -D - -o /dev/null "https://$CAS/cas/v1/tickets" \
+          | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')
+        [ -z "$TGT" ] && { echo "NO_TGT: CAS did not authenticate $AUTH_USERNAME" >> "$REPORT"; exit 10; }
+        ST=$(curl -sS --cacert "$CA" --resolve "$CAS:443:127.0.0.1" -X POST --data-urlencode "service=$SVC" "$TGT")
+        case "$ST" in ST-*) ;; *) echo "NO_ST: CAS issued no service ticket" >> "$REPORT"; exit 11;; esac
+        JWT=$(curl -sS --cacert "$CA" --resolve "$RUN:443:127.0.0.1" -G --data-urlencode "serviceURL=$SVC" "https://$RUN/api/auth/cas/$ST")
+        [ -z "$JWT" ] && { echo "NO_JWT: the backend returned an empty body" >> "$REPORT"; exit 12; }
+        # Shape-check, not just non-empty: on a ticket-validation failure the backend
+        # answers 200 with a PLAIN-TEXT error ("An error occured during ticket
+        # verification ... :("), which a non-empty test happily accepts. That error
+        # string then rides along as "Authorization: Bearer <error>" and the run dies
+        # three tasks later on an unexplained 401. Cost us the first diagnosis on
+        # 2026-08-25. A JWT is three base64url segments, header first, so it always
+        # starts "eyJ" and carries two dots -- assert that here and fail at the step
+        # that actually broke.
+        case "$JWT" in
+          eyJ*.*.*) ;;
+          *) echo "BAD_JWT: the backend returned a non-token body" >> "$REPORT"; exit 13;;
+        esac
+        echo "CAS issued a service ticket and the backend exchanged it" >> "$REPORT"
+        printf '%s' "$JWT"
+      args:
+        executable: /bin/bash
+      environment:
+        AUTH_USERNAME: "{{ auth_username }}"
+      register: auth_cas_login
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: publish the application JWT obtained through CAS
+      ansible.builtin.set_fact:
+        auth_app_jwt: "{{ auth_cas_login.stdout | trim }}"
+        auth_provider: cas
+        auth_login_rc: "{{ auth_cas_login.rc }}"
+      no_log: true
+
+- name: log in through Keycloak and exchange the code for an application JWT
+  when: auth_mode == 'oidc'
+  block:
+    - name: install the browser-equivalent OIDC login helper
+      # Inside the scratch directory, like the report: a fixed /tmp path written by root is
+      # a name any local user can pre-create as a symlink.
+      ansible.builtin.template:
+        src: ../templates/oidc_pkce_login.py.j2
+        dest: "{{ auth_scratch.path }}/oidc_pkce_login.py"
+        mode: "0700"
+      changed_when: false
+
+    - name: write the password where only root can read it (OIDC)
+      ansible.builtin.copy:
+        content: "{{ auth_password }}"
+        dest: "{{ auth_password_file }}"
+        mode: "0600"
+      changed_when: false
+      no_log: true
+
+    - name: obtain app JWT via Keycloak (authorization code + PKCE -> backend /auth/oidc)
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ auth_scratch.path }}/oidc_pkce_login.py"
+      environment:
+        OIDC_LOGIN_USERNAME: "{{ auth_username }}"
+        OIDC_LOGIN_PASSWORD_FILE: "{{ auth_password_file }}"
+      register: auth_oidc_login
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: publish the application JWT obtained through Keycloak
+      ansible.builtin.set_fact:
+        auth_app_jwt: "{{ auth_oidc_login.stdout | trim }}"
+        auth_provider: oidc
+        auth_login_rc: "{{ auth_oidc_login.rc }}"
+      no_log: true
+
+- name: read what the login reported
+  ansible.builtin.slurp:
+    src: "{{ auth_login_report }}"
+  register: auth_report_raw
+  failed_when: false
+
+- name: show what the login reported
+  ansible.builtin.debug:
+    msg: "{{ (auth_report_raw.content | default('') | b64decode).split('\n') | reject('equalto', '') | list }}"
+
+- name: remove the scratch directory
+  ansible.builtin.file:
+    path: "{{ auth_scratch.path }}"
+    state: absent
+  changed_when: false
+
+- name: assert the login produced a usable application JWT
+  # Both paths shape-check their own result, so this also catches the third case: auth_mode
+  # set to something neither block matched, which would otherwise surface as an undefined
+  # variable several tasks later.
+  ansible.builtin.assert:
+    that:
+      - auth_app_jwt is defined
+      - auth_login_rc | int == 0
+      - auth_app_jwt is match('^eyJ[\w-]*\.[\w-]*\.[\w-]*$')
+    fail_msg: >-
+      No application JWT was obtained for {{ auth_username }} through auth_mode
+      "{{ auth_mode }}". The report above says why; the only values with a login
+      implementation are "cas" and "oidc".
+    success_msg: "logged in as {{ auth_username }} through {{ auth_provider }}"

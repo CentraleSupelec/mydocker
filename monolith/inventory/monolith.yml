@@ -1,0 +1,12 @@
+# Inventory — single target host for the monolith deploy.
+#
+# Do NOT hardcode your VM address here. Set VM_IP in your .env (see .env.example);
+# scripts/run_ansible.sh injects it as `-e ansible_host=$VM_IP`, overriding the
+# placeholder below. A run with the placeholder unresolved fails fast (by design)
+# rather than silently SSHing the wrong host.
+[mydocker]
+mydocker-monolith ansible_host=CHANGEME_VM_IP ansible_user=ubuntu
+
+[mydocker:vars]
+docker_user=mydocker
+ssh_key_path=~/.ssh/id_rsa

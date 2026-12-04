@@ -1,0 +1,82 @@
+---
+# playbooks/backup.yml
+# Teacher-facing backup: ships scripts/backup_monolith.sh to the VM, runs it, and
+# brings the archive back to the workstation. Invoked by `make backup`.
+#
+# Repatriation is the point. An archive that only exists on the VM does not survive
+# the VM, and the ACME store inside it is what saves a Let's Encrypt issuance when
+# rebuilding.
+#
+#   make backup                  # certs, database, registry, student data
+#   make backup WITH_IMAGES=1    # also ~8G of locally built images (slow)
+
+- name: Back up the MyDocker monolith and fetch the archive
+  hosts: mydocker
+  become: true
+  gather_facts: false
+
+  vars:
+    backup_with_images: false
+    # Deliberately outside the repository: the archive holds private keys and plaintext
+    # database contents, and must never land in a git working tree.
+    backup_local_dir: "{{ lookup('env', 'HOME') }}/mydocker-backups"
+
+  tasks:
+    - name: Copy the backup script to the VM
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/backup_monolith.sh"
+        dest: /root/backup_monolith.sh
+        mode: "0755"
+
+    - name: Run the backup
+      ansible.builtin.shell: >
+        /root/backup_monolith.sh
+        {{ '--with-images' if (backup_with_images | bool) else '' }}
+      register: backup_run
+      changed_when: "'Backup complete' in backup_run.stdout"
+
+    - name: Show the backup output
+      ansible.builtin.debug:
+        msg: "{{ backup_run.stdout_lines }}"
+
+    - name: Locate the archive that was just written
+      # Parsed from the script's own output rather than guessed from a timestamp, so a
+      # clock skew between workstation and VM cannot make this fetch the wrong file.
+      ansible.builtin.set_fact:
+        backup_archive: "{{ backup_run.stdout | regex_search('Backup complete: (\\S+)', '\\1') | first }}"
+
+    - name: Assert the archive path was found
+      ansible.builtin.assert:
+        that: backup_archive is defined and backup_archive | length > 0
+        fail_msg: "Could not determine the archive path from the backup output."
+
+    - name: Ensure the local backup directory exists
+      ansible.builtin.file:
+        path: "{{ backup_local_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+
+    - name: Fetch the archive and its checksum to the workstation
+      ansible.builtin.fetch:
+        src: "{{ item }}"
+        dest: "{{ backup_local_dir }}/"
+        flat: true
+      loop:
+        - "{{ backup_archive }}"
+        - "{{ backup_archive }}.sha256"
+
+    - name: Restrict permissions on the fetched archive
+      ansible.builtin.file:
+        path: "{{ backup_local_dir }}/{{ backup_archive | basename }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: Report where the backup landed
+      ansible.builtin.debug:
+        msg:
+          - "Archive fetched to {{ backup_local_dir }}/{{ backup_archive | basename }}"
+          - "It contains private keys and database contents - keep it out of any git repository."
+          - "Restore with: make restore ARCHIVE={{ backup_local_dir }}/{{ backup_archive | basename }}"

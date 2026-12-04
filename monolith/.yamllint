@@ -1,0 +1,7 @@
+---
+extends: default
+ignore: |
+  playbooks/templates/*.js.j2
+rules:
+  line-length: disable
+  truthy: disable

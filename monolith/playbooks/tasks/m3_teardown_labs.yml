@@ -1,0 +1,27 @@
+---
+# Reusable: remove any lab swarm services spawned by the M3 smoke ("M3 Smoke" course).
+# Service names are {user_id}-{course_id}, derived from users_courses, so this also sweeps
+# orphans left by aborted/killed smoke runs (whose end-of-play teardown never ran).
+# Deletes SERVICES ONLY - callers decide whether to also delete the DB rows.
+# MUST run before any task that deletes the M3 Smoke rows (it needs them to map services).
+- name: locate postgres container (m3 teardown)
+  ansible.builtin.shell: docker ps -qf name=mydocker_postgres | head -n1
+  register: m3_td_pg
+  changed_when: false
+
+- name: find stale M3 lab service names
+  ansible.builtin.shell: >
+    docker exec {{ m3_td_pg.stdout }} psql -U {{ postgres_user | default('thuv') }}
+    -d {{ postgres_db | default('mydocker') }} -tAc
+    "select uc.user_id || '-' || uc.course_id from users_courses uc
+     join courses c on c.id = uc.course_id where c.title = 'M3 Smoke'"
+  register: m3_td_services
+  changed_when: false
+  when: m3_td_pg.stdout | length > 0
+
+- name: remove stale M3 lab services
+  ansible.builtin.shell: docker service rm {{ item }}
+  loop: "{{ (m3_td_services.stdout_lines | default([])) | map('trim') | select | list }}"
+  register: m3_td_rm
+  changed_when: m3_td_rm.rc == 0
+  failed_when: false

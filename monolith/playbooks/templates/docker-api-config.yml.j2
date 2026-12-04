@@ -1,0 +1,39 @@
+---
+# Omitting this key is not the same as leaving it at a default: docker-api reads it into a
+# plain string, and `log.ParseLevel("")` errors, so the level falls back to warn. That hides
+# `Delete service` (info) and the cleaning cron's skip line (debug), which is exactly the
+# evidence anyone diagnosing a missing service needs. The production inventories set trace;
+# info is the useful middle for a teacher install, where the log is read after something
+# looks wrong rather than streamed.
+LogLevel: "{{ docker_api_log_level | default('info') }}"
+Port: 50000
+Worker: 30
+PortMin: 10100
+PortMax: 15000
+PortSize: 150
+# PortThreshold MUST be set and > 0. The ports worker only refills the available-port
+# queue while its length is below PortThreshold (refillPortsQueue: `Len() >= PortThreshold
+# -> return` and portsWorker's `Len() < PortThreshold` gate). It has NO viper default, so
+# omitting it leaves it 0 -> the queue is never populated -> every getContainer blocks
+# forever at ports.Get(). Reference deployment uses 75 (= PortSize/2). (live-confirmed defect)
+PortThreshold: {{ port_threshold | default(75) }}
+# saveData submission/dest volume driver. docker-api defaults this to "cephfs", which does
+# not exist in FS mode (monolith) -> saveData fails "no suitable node (missing plugin)".
+# Point it at the FS plugin so student work persists to a {userId}-{courseId}-submission
+# volume. Requires the docker-api build with the mode-aware destDriver (feat/savedata-fs-driver).
+SubmissionVolumeDriver: {{ submission_volume_driver | default('centralesupelec/mydockervolume') }}
+# buildDockerImage wiring. Image name built as:
+#   BuildRegistryAddress/BuildImageRepository/<name>:<buildId>   (build_docker_image.go:43)
+# BuildImage is the Kaniko service image; RegistryCredentials are matched by image address
+# (findMatchingCredential) and injected as DOCKER_REGISTRY_* env to a compatible wrapper.
+# Gates 1-2 (volume populate + Kaniko reads /context) need no working registry; push is Gate 3.
+BuildRegistryAddress: "{{ build_registry_address | default('registry.' ~ run_domain) }}"
+BuildImageRepository: "{{ build_image_repository | default('dev') }}"
+BuildImage: "{{ build_image | default('gcr.io/kaniko-project/executor:latest') }}"
+RegistryCredentials: {{ registry_credentials | default([]) | to_json }}
+ReverseProxyUrl: "{{ run_domain }}"
+CaddyOverlayNetwork: caddy-overlay
+CaddyTlsInternal: false
+CaddyTlsCertificatePath: /etc/caddy/certs/fullchain.pem
+CaddyTlsKeyPath: /etc/caddy/certs/privkey.pem
+Monolithic: true

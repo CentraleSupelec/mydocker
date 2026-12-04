@@ -1,0 +1,35 @@
+---
+# On-demand / CI sweep of all M3 lab-launch smoke artifacts:
+# removes every "M3 Smoke" lab swarm service (incl. orphans from aborted runs) and
+# deletes the throwaway course/session/port/enrollment rows. Idempotent; safe to run
+# anytime the stack is up. Run: ./scripts/run_ansible.sh playbooks/teardown_lab_smoke.yml
+- name: Teardown M3 lab-launch smoke artifacts
+  hosts: mydocker
+  become: true
+  gather_facts: false
+  vars:
+    pg_user: "{{ postgres_user | default('thuv') }}"
+    pg_db: "{{ postgres_db | default('mydocker') }}"
+  tasks:
+    - name: remove M3 lab services (services derived from DB rows, so purge before deleting rows)
+      ansible.builtin.include_tasks: tasks/m3_teardown_labs.yml
+
+    - name: locate postgres container
+      ansible.builtin.shell: docker ps -qf name=mydocker_postgres | head -n1
+      register: td_pg
+      changed_when: false
+
+    - name: delete throwaway M3 Smoke course rows
+      ansible.builtin.shell: |
+        docker exec -i {{ td_pg.stdout }} psql -U {{ pg_user }} -d {{ pg_db }} -v ON_ERROR_STOP=1 <<'SQL'
+        DELETE FROM users_courses uc USING courses c WHERE uc.course_id=c.id AND c.title='M3 Smoke';
+        DELETE FROM ports p USING courses c WHERE p.course_id=c.id AND c.title='M3 Smoke';
+        DELETE FROM course_sessions cs USING courses c WHERE cs.course_id=c.id AND c.title='M3 Smoke';
+        DELETE FROM courses WHERE title='M3 Smoke';
+        SQL
+      changed_when: true
+      when: td_pg.stdout | length > 0
+
+    - name: teardown summary
+      ansible.builtin.debug:
+        msg: "M3 smoke artifacts removed (services + M3 Smoke course rows)."

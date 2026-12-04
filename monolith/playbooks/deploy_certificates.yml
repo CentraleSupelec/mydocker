@@ -1,0 +1,583 @@
+---
+- name: deploy TLS certificates (generate or copy existing)
+  hosts: mydocker
+  become: true
+  # Site identity/versions auto-load from inventory/group_vars/all.yml at inventory
+  # precedence (overridable). No vars_files — it would clobber inventory overrides.
+  vars:
+    # Cert Subject CN. Caddy's "matching certificate already loaded" check includes the
+    # Subject CN, not just SANs. In LE mode the self-signed cert must NOT carry the apex
+    # run domain as CN, or it shadows the LE-managed apex vhost and LE silently never
+    # issues for it. Use the wildcard CN so it matches only *.run (labs + registry).
+    fqdn: "{{ ('*.' + run_domain) if use_letsencrypt | bool else monolith_fqdn }}"
+    # certificate_path is NOT redefined here. It comes from inventory/group_vars/all.yml,
+    # which is also what certificates.yml, the stack and Caddy read. A play-level var wins
+    # over inventory, so the copy that used to sit here made this playbook the only file
+    # that could not be repointed by changing the inventory, and made the two certificate
+    # paths disagree about who owns the directory.
+    # The SAN set the self-signed cert must carry. When use_letsencrypt is true, LE
+    # owns the apex/sibling names; self-signed covers only *.run_domain (labs +
+    # registry). When false (default), the full set is unchanged. Rotation regenerates
+    # when the existing cert differs from required_sans in either direction (see regen
+    # guard below). Keep in sync with the -addext line in the generate task below.
+    # harbor_domain intentionally omitted: Harbor is never Caddy-routed (optional, off by
+    # default), so a Harbor SAN in this cert is dead. keycloak_domain kept because the
+    # keycloak vhost (when enable_keycloak) is served by this file cert in non-LE mode.
+    required_sans: "{{ ['DNS:*.'+run_domain] if use_letsencrypt | bool else ['DNS:'+monolith_fqdn, 'DNS:'+run_domain, 'DNS:*.'+run_domain, 'DNS:'+cas_domain, 'DNS:'+keycloak_domain] }}"
+  tasks:
+    - name: locate repository SSH public key candidates on controller
+      vars:
+        key_candidates:
+          - "{{ playbook_dir }}/assets/debian_id_rsa.pub"
+          - "{{ playbook_dir }}/assets/id_rsa.pub"
+          - "{{ playbook_dir }}/assets/ssh/id_rsa.pub"
+          - "{{ playbook_dir }}/assets/ssh/debian.pub"
+          - "{{ playbook_dir }}/assets/authorized_keys"
+      stat:
+        path: "{{ item }}"
+      register: repo_ssh_key_stats
+      delegate_to: localhost
+      become: false
+      loop: "{{ key_candidates }}"
+
+    - name: set `ssh_key_src` to first existing repo key
+      set_fact:
+        ssh_key_src: "{{ item.stat.path }}"
+      when: item.stat.exists
+      loop: "{{ repo_ssh_key_stats.results }}"
+      delegate_to: localhost
+      become: false
+
+    # Note: SSH public key installation is handled by playbooks/bootstrap_system.yml
+    # (avoid assumptions about presence of 'debian' user here)
+
+    - name: ensure cert directory exists
+      file:
+        path: "{{ certificate_path }}"
+        state: directory
+        mode: '0755'
+
+    # openssl + keytool are needed by BOTH the repo path (derive artifacts in
+    # staging) and the generate path, so install them up front before either runs.
+    - name: ensure openssl and keytool present (Debian family)
+      apt:
+        name:
+          - openssl
+          - default-jre-headless
+        state: present
+        update_cache: yes
+      when: ansible_os_family == 'Debian'
+
+    # Operator-supplied certs live in repo-root assets/certs (the location the docs give),
+    # NOT playbooks/assets/certs. This is the "bring your own campus certificate" branch;
+    # when the directory is empty the self-signed branch below generates on the host, which
+    # is why there is no longer a controller-side generator script to keep in sync.
+    - name: check for pre-generated certs in repository assets on control node
+      stat:
+        path: "{{ playbook_dir }}/../assets/certs/fullchain.pem"
+      delegate_to: localhost
+      become: false
+      register: repo_certs
+
+    # Validate operator-supplied PEMs ON THE CONTROL NODE before they touch the
+    # live host: cert must parse, key must be valid, the two must match (pubkey),
+    # and the cert must carry the FULL required_sans set. A cert that parses and
+    # matches its key but is missing SANs (e.g. CAS-only) would otherwise be
+    # accepted and silently break routing for every host not in its SANs — so the
+    # same SAN gate the generate path enforces is applied here. Any failure aborts
+    # on the controller, so production TLS is never overwritten with a bad cert.
+    - name: validate operator-supplied PEMs (parse, key match, full SAN set) before copy
+      shell: |
+        set -e
+        set -f   # no glob: required_sans contains '*.' wildcard tokens
+        cert="{{ playbook_dir }}/../assets/certs/fullchain.pem"
+        key="{{ playbook_dir }}/../assets/certs/privkey.pem"
+        openssl x509 -in "$cert" -noout
+        openssl pkey -in "$key" -noout
+        # key match: compare cert pubkey to private-key pubkey (any key type)
+        km=$(openssl pkey -in "$key" -pubout -outform DER 2>/dev/null | openssl md5)
+        rcm=$(openssl x509 -in "$cert" -noout -pubkey | openssl pkey -pubin -pubout -outform DER 2>/dev/null | openssl md5)
+        [ "$km" = "$rcm" ] || { echo "operator cert/key do not match" >&2; exit 1; }
+        # Extract each DNS: entry as a discrete whole token (one per line), then
+        # require an EXACT whole-line match (grep -xF). Substring matching (grep -F)
+        # would accept a cert whose SANs are all suffixed e.g. ".invalid" — every
+        # required shorter string is contained in the longer bogus one. -x forbids
+        # that; -F keeps the '*.' wildcard literal.
+        san_tokens=$(openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null \
+          | grep -oE 'DNS:[^,[:space:]]+' || true)
+        missing=""
+        for s in {{ required_sans | join(' ') }}; do
+          printf '%s\n' "$san_tokens" | grep -qxF "$s" || missing="$missing $s"
+        done
+        [ -z "$missing" ] || { echo "operator cert missing required SANs:$missing" >&2; exit 1; }
+      args:
+        executable: /bin/bash
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      when: repo_certs.stat.exists
+
+    # Repo cert path: stage the PEMs, DECIDE whether a refresh is needed, and only
+    # then (if needed) derive every artifact (cas.p12, thekeystore, ca.crt,
+    # thekeystore_cas.pem) in staging and swap the WHOLE set into place in one
+    # transactional shell step.
+    #
+    # The decision is SEMANTIC, made BEFORE any derivation:
+    #   * staged PEMs differ from live PEMs  -> refresh, OR
+    #   * live PEMs match but the live DERIVED set is missing / stale / corrupt
+    #     (ca.crt not byte-equal to fullchain, or keystore/cas.p12 absent or holding
+    #     a cert whose SHA-256 fingerprint != the live cert, or the export missing)
+    #     -> refresh.
+    # cas.p12 and thekeystore carry random salt so they can never be byte-compared;
+    # they are validated by certificate fingerprint instead. Deciding before
+    # derivation means an unchanged+consistent cert is a TRUE no-op: no openssl/
+    # keytool runs at all, so keytool can never fail an otherwise no-op run, and a
+    # stale ca.crt next to identical PEMs is correctly detected and rebuilt (the
+    # previous PEM-only check returned UNCHANGED and left the stale artifact).
+    # On refresh, derivation runs first (failure aborts with the live set untouched),
+    # then the swap moves all-or-nothing. Final perms: fullchain/ca.crt 0644,
+    # privkey/keystore/p12 0600.
+    - name: stage, derive, and swap operator cert artifacts transactionally (repo path)
+      when: repo_certs.stat.exists
+      block:
+        - name: create staging dir on cert filesystem (repo path)
+          command: mktemp -d "{{ certificate_path }}/.certcopy.XXXXXX"
+          register: repo_tmp
+          changed_when: false
+
+        - name: copy operator fullchain into staging (0644)
+          copy:
+            src: "{{ playbook_dir }}/../assets/certs/fullchain.pem"
+            dest: "{{ repo_tmp.stdout }}/fullchain.pem"
+            mode: '0644'
+
+        - name: copy operator privkey into staging (0600)
+          copy:
+            src: "{{ playbook_dir }}/../assets/certs/privkey.pem"
+            dest: "{{ repo_tmp.stdout }}/privkey.pem"
+            mode: '0600'
+
+        - name: decide whether a cert refresh is needed (semantic, pre-derivation)
+          shell: |
+            CP="{{ certificate_path }}"; ST="{{ repo_tmp.stdout }}"
+            need=0
+            # staged PEMs vs live PEMs (also covers fresh install: live PEM absent)
+            cmp -s "$ST/fullchain.pem" "$CP/fullchain.pem" || need=1
+            cmp -s "$ST/privkey.pem"   "$CP/privkey.pem"   || need=1
+            if [ "$need" -eq 0 ]; then
+              # PEMs identical -> verify the live derived set is consistent with them
+              certfp=$(openssl x509 -in "$CP/fullchain.pem" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//')
+              # public-key fingerprint of the live cert — used to prove the p12 key matches
+              certkeyfp=$(openssl x509 -in "$CP/fullchain.pem" -noout -pubkey 2>/dev/null | openssl pkey -pubin -pubout -outform DER 2>/dev/null | openssl sha256 | sed 's/^.*= *//')
+              # keystore: read alias cas once, capture BOTH its entry type and fp.
+              # Force English: keytool output is locale-dependent (e.g. French prints
+              # "Type d'entrée :" / different fingerprint labels), which would break
+              # the greps below on a non-English host and wrongly force a refresh.
+              kslist=$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -alias cas -keystore "$CP/thekeystore" -storepass changeit 2>/dev/null)
+              ksfp=$(printf '%s\n' "$kslist" | awk -F'SHA256: ' '/SHA256: /{print $2; exit}')
+              p12fp=$(openssl pkcs12 -in "$CP/cas.p12" -clcerts -nokeys -passin pass:changeit -nodes 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//')
+              # extract the p12 PRIVATE key and fingerprint its public half — proves a
+              # key is present AND corresponds to the cert (cert fp alone does not)
+              p12keyfp=$(openssl pkcs12 -in "$CP/cas.p12" -nocerts -nodes -passin pass:changeit 2>/dev/null | openssl pkey -pubout -outform DER 2>/dev/null | openssl sha256 | sed 's/^.*= *//')
+              # the export fingerprint itself, not just its existence
+              expfp=$(openssl x509 -in "$CP/thekeystore_cas.pem" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//')
+              [ -n "$certfp" ] || need=1
+              cmp -s "$CP/ca.crt" "$CP/fullchain.pem" || need=1   # ca.crt is a copy of fullchain
+              # alias cas must be a PrivateKeyEntry (a trustedCertEntry with the right
+              # fp would match below but carries NO key — CAS could not serve TLS)
+              printf '%s\n' "$kslist" | grep -q 'Entry type: PrivateKeyEntry' || need=1
+              [ -n "$ksfp" ]  && [ "$ksfp"  = "$certfp" ] || need=1
+              [ -n "$p12fp" ] && [ "$p12fp" = "$certfp" ] || need=1
+              [ -n "$p12keyfp" ] && [ "$p12keyfp" = "$certkeyfp" ] || need=1
+              [ -n "$expfp" ] && [ "$expfp" = "$certfp" ] || need=1
+            fi
+            echo "$need"
+          args:
+            executable: /bin/bash
+          register: cert_state
+          changed_when: false
+
+        - name: derive cas.p12 + keystore + ca.crt + export into staging
+          shell: |
+            set -e
+            ST="{{ repo_tmp.stdout }}"
+            openssl pkcs12 -export -inkey "$ST/privkey.pem" -in "$ST/fullchain.pem" \
+              -out "$ST/cas.p12" -password pass:changeit -name cas
+            keytool -importkeystore -deststorepass changeit -destkeypass changeit \
+              -destkeystore "$ST/thekeystore" -srckeystore "$ST/cas.p12" \
+              -srcstoretype PKCS12 -srcstorepass changeit -alias cas -noprompt
+            cp -a "$ST/fullchain.pem" "$ST/ca.crt"
+            keytool -exportcert -rfc -alias cas -keystore "$ST/thekeystore" \
+              -storepass changeit -file "$ST/thekeystore_cas.pem"
+            chmod 600 "$ST/cas.p12" "$ST/thekeystore"   # both hold the private key
+          args:
+            executable: /bin/bash
+          changed_when: false
+          when: cert_state.stdout == "1"
+
+        - name: swap full artifact set into place transactionally
+          shell: |
+            set -e
+            CP="{{ certificate_path }}"; ST="{{ repo_tmp.stdout }}"
+            files="fullchain.pem privkey.pem cas.p12 thekeystore ca.crt thekeystore_cas.pem"
+            mkdir -p "$ST/backup"
+            for f in $files; do
+              if [ -e "$CP/$f" ]; then cp -a "$CP/$f" "$ST/backup/$f"; fi
+            done
+            moved=""
+            rollback() {
+              for f in $moved; do
+                if [ -e "$ST/backup/$f" ]; then cp -a "$ST/backup/$f" "$CP/$f"; else rm -f "$CP/$f"; fi
+              done
+            }
+            trap 'rollback; echo "repo cert swap failed/interrupted; rolled back" >&2; exit 1' ERR INT TERM HUP
+            for f in $files; do
+              # mark BEFORE the move: a signal in the gap must still trigger rollback
+              moved="$moved $f"
+              mv -f "$ST/$f" "$CP/$f"
+            done
+            trap - ERR INT TERM HUP
+          args:
+            executable: /bin/bash
+          changed_when: true
+          when: cert_state.stdout == "1"
+      always:
+        - name: cleanup repo staging dir
+          file:
+            path: "{{ repo_tmp.stdout | default('') }}"
+            state: absent
+          when: repo_tmp.stdout is defined and repo_tmp.stdout | length > 0
+
+    # Does lego own the certificate on this host? If it does, the self-signed path below
+    # must keep its hands off certificate_path entirely.
+    #
+    # Measured 2026-09-16: a stack redeploy regenerated a self-signed certificate straight
+    # over an installed Let's Encrypt wildcard, and student labs and the registry silently
+    # dropped back to a certificate no browser trusts. The two paths disagree by
+    # construction: the wildcard carries *.base and *.run_domain, the self-signed set
+    # carries the fixed names, so the SAN comparison below always reads "differs" and always
+    # regenerates. This is the collision that step 5 of the teacher-install plan removes by
+    # collapsing the three certificate paths; until then, this guard stops the data loss.
+    #
+    # Narrow on purpose: only the regeneration is skipped. If a lego-managed host is somehow
+    # missing its CAS keystore, `make certs` still rebuilds it.
+    #
+    # Ownership is mode AND material, not material alone. A host that has been moved off
+    # ACME, by use_letsencrypt or by a change of domain, still has the old lego certificate
+    # on disk, and treating that file as ownership left the deployment unable to ever go
+    # back to self-signed: every run skipped the regeneration on the strength of a
+    # certificate nothing renews any more.
+    - name: is a lego production certificate installed on this host
+      ansible.builtin.stat:
+        path: "{{ lego_root }}/prod/certificates/_.{{ base_domain }}.crt"
+      register: lego_production_cert
+
+    # Ownership is also what is actually installed. lego material can survive while
+    # certificate_path does not - a wiped data directory, a restored host, a new volume -
+    # and claiming ownership then skips the regeneration without anything taking its place:
+    # the stack build fails several plays later on a missing ca.crt, with nothing in the
+    # certificate play's output to explain it. Measured on a blank-host run 2026-09-18.
+    - name: is the certificate lego owns actually installed at certificate_path
+      ansible.builtin.stat:
+        path: "{{ certificate_path }}/ca.crt"
+      register: installed_ca_cert
+
+    - name: decide whether lego still owns this host's certificate
+      ansible.builtin.set_fact:
+        lego_owns_certificate: "{{ lego_production_cert.stat.exists and (acme_eligible | bool)
+          and installed_ca_cert.stat.exists }}"
+
+    - name: say so, rather than silently skipping below
+      ansible.builtin.debug:
+        msg: >-
+          lego owns the certificate on this host
+          ({{ lego_root }}/prod/certificates/_.{{ base_domain }}.crt).
+          Leaving {{ certificate_path }} alone; run `make renew` to refresh it.
+      when: lego_owns_certificate | bool
+
+    - name: say that lego material exists but nothing is installed
+      ansible.builtin.debug:
+        msg: >-
+          lego has a certificate for this domain but {{ certificate_path }}/ca.crt is
+          missing, so nothing is installed to own. Generating the self-signed set now so the
+          stack has a CA to build against; the ACME certificate is reinstalled after the
+          stack, by certificates.yml.
+      when:
+        - lego_production_cert.stat.exists
+        - acme_eligible | bool
+        - not installed_ca_cert.stat.exists
+
+    # This deployment has left ACME mode while lego material is still on disk. The renewal
+    # timer is what has to go: left armed, it wakes daily, tries to obtain a certificate for
+    # names this deployment no longer uses, and `make status` keeps reporting the
+    # certificate as managed while the host serves a self-signed one.
+    #
+    # Nothing under lego_root is deleted. That material is the account key and a valid
+    # certificate; a deployment that flips back should renew rather than pay a fresh
+    # issuance out of the 5-per-week cap.
+    - name: disarm the renewal timer when this host has left ACME mode
+      when:
+        - lego_production_cert.stat.exists
+        - not (acme_eligible | bool)
+      block:
+        - name: say that the host is leaving ACME mode
+          ansible.builtin.debug:
+            msg: >-
+              base_domain is '{{ base_domain }}' and use_letsencrypt is {{ use_letsencrypt }},
+              so this host is no longer on the ACME path, but lego material is present.
+              Stopping the renewal timer and regenerating the self-signed certificate.
+              Certificates under {{ lego_root }} are kept, not deleted.
+
+        - name: stop and disable the renewal timer
+          ansible.builtin.systemd:
+            name: mydocker-cert-renew.timer
+            state: stopped
+            enabled: false
+          failed_when: false
+
+        - name: remove the renewal units
+          ansible.builtin.file:
+            path: "/etc/systemd/system/{{ item }}"
+            state: absent
+          loop:
+            - mydocker-cert-renew.timer
+            - mydocker-cert-renew.service
+            - mydocker-cert-failed.service
+          register: removed_renewal_units
+
+        - name: reload systemd after removing the units
+          # Explicit, not a handler: this playbook has no handlers section, and a notify
+          # naming a handler that does not exist fails the run.
+          ansible.builtin.systemd:
+            daemon_reload: true
+          when: removed_renewal_units is changed
+
+    # Read the live cert's SANs (empty/failed when no cert yet). Used to decide
+    # whether (re)generation is needed against the full required SAN set.
+    - name: read existing host cert SAN (if any)
+      shell: openssl x509 -in "{{ certificate_path }}/fullchain.pem" -noout -ext subjectAltName
+      register: existing_cert_san
+      failed_when: false
+      changed_when: false
+
+    # Atomic (re)generation. The previous version deleted the working cert before
+    # regenerating, so any openssl/keytool failure left the host with NO usable TLS
+    # files. Here every artifact is built + validated in a staging dir ON THE SAME
+    # filesystem as certificate_path (so `mv` is atomic), and only swapped into
+    # place after validation. A failure leaves the existing cert untouched.
+    # Runs for both the fresh case (no cert → all SANs missing) and rotation
+    # (live cert missing one or more required SANs). Operator-supplied repo certs
+    # are never touched.
+    - name: (re)generate self-signed cert atomically when SAN set differs from required
+      when:
+        - not repo_certs.stat.exists
+        - not (lego_owns_certificate | bool)
+        - >-
+          (required_sans | difference(existing_cert_san.stdout | default('') | regex_findall('DNS:[^, ]+'))) | length > 0 or
+          (existing_cert_san.stdout | default('') | regex_findall('DNS:[^, ]+') | difference(required_sans)) | length > 0
+      block:
+        - name: create staging dir on the cert filesystem (for atomic mv)
+          command: mktemp -d "{{ certificate_path }}/.certgen.XXXXXX"
+          register: cert_tmp
+          changed_when: false
+
+        - name: generate cert + key into staging
+          shell: >-
+            openssl req -x509 -nodes -days 365 -newkey rsa:2048
+            -keyout "{{ cert_tmp.stdout }}/privkey.pem"
+            -out "{{ cert_tmp.stdout }}/fullchain.pem"
+            -subj "/CN={{ fqdn }}"
+            -addext "subjectAltName = {{ required_sans | unique | join(', ') }}"
+
+        - name: build PKCS12 bundle into staging
+          shell: >-
+            openssl pkcs12 -export -inkey "{{ cert_tmp.stdout }}/privkey.pem"
+            -in "{{ cert_tmp.stdout }}/fullchain.pem"
+            -out "{{ cert_tmp.stdout }}/cas.p12" -password pass:changeit -name cas
+
+        - name: build Java keystore into staging
+          shell: >-
+            keytool -importkeystore -deststorepass changeit -destkeypass changeit
+            -destkeystore "{{ cert_tmp.stdout }}/thekeystore"
+            -srckeystore "{{ cert_tmp.stdout }}/cas.p12" -srcstoretype PKCS12
+            -srcstorepass changeit -alias cas -noprompt
+
+        - name: derive ca.crt (self-signed cert is its own CA) into staging
+          copy:
+            src: "{{ cert_tmp.stdout }}/fullchain.pem"
+            dest: "{{ cert_tmp.stdout }}/ca.crt"
+            remote_src: yes
+
+        - name: validate staged cert carries the full required SAN set
+          shell: openssl x509 -in "{{ cert_tmp.stdout }}/fullchain.pem" -noout -ext subjectAltName
+          register: new_cert_san
+          changed_when: false
+          failed_when: (required_sans | difference(new_cert_san.stdout | regex_findall('DNS:[^, ]+'))) | length > 0
+
+        # Transactional swap. Back up the current set, then move the new set in,
+        # tracking exactly which files were moved. On any failure the ERR trap, for
+        # each MOVED file, restores its backup if one exists (rotation) or removes
+        # the partially-moved new file if none does (fresh install) — so the result
+        # is all-new on success or fully-previous/empty on failure, never a mixed
+        # set. Backup-copy failures are NOT suppressed: they abort before any move,
+        # leaving the existing cert intact. (A hard SIGKILL mid-loop is untrappable
+        # — accepted residual for a single-host setup.)
+        - name: swap validated artifacts into place transactionally
+          shell: |
+            set -e
+            CP="{{ certificate_path }}"; ST="{{ cert_tmp.stdout }}"
+            files="fullchain.pem privkey.pem cas.p12 thekeystore ca.crt"
+            mkdir -p "$ST/backup"
+            for f in $files; do
+              if [ -e "$CP/$f" ]; then cp -a "$CP/$f" "$ST/backup/$f"; fi
+            done
+            moved=""
+            rollback() {
+              for f in $moved; do
+                if [ -e "$ST/backup/$f" ]; then cp -a "$ST/backup/$f" "$CP/$f"; else rm -f "$CP/$f"; fi
+              done
+            }
+            # Trap process signals too, not just ERR — INT/TERM/HUP can interrupt
+            # the move loop and must also roll back. (SIGKILL remains untrappable.)
+            trap 'rollback; echo "cert swap failed/interrupted; rolled back" >&2; exit 1' ERR INT TERM HUP
+            for f in $files; do
+              # mark BEFORE the move: a signal landing after rename but before the
+              # bookkeeping must still let rollback restore/remove this file
+              moved="$moved $f"
+              mv -f "$ST/$f" "$CP/$f"
+            done
+            trap - ERR INT TERM HUP
+          args:
+            executable: /bin/bash
+          # the stale per-cert export is no longer valid; let it re-export below
+        - name: drop stale keystore_cas export so it re-exports from the new keystore
+          file:
+            path: "{{ certificate_path }}/thekeystore_cas.pem"
+            state: absent
+      always:
+        - name: cleanup staging dir
+          file:
+            path: "{{ cert_tmp.stdout | default('') }}"
+            state: absent
+          when: cert_tmp.stdout is defined and cert_tmp.stdout | length > 0
+
+    - name: stat fullchain.pem and ca.crt
+      stat:
+        path: "{{ certificate_path }}/fullchain.pem"
+      register: fullchain_stat
+
+    - name: stat ca.crt
+      stat:
+        path: "{{ certificate_path }}/ca.crt"
+      register: ca_crt_stat
+
+    - name: create ca.crt from fullchain.pem if missing
+      copy:
+        src: "{{ certificate_path }}/fullchain.pem"
+        dest: "{{ certificate_path }}/ca.crt"
+        remote_src: yes
+        owner: root
+        group: root
+        mode: '0644'
+      when: not ca_crt_stat.stat.exists and fullchain_stat.stat.exists
+
+    # Derive CAS PKCS12 + keystore from whatever fullchain/privkey are in place.
+    # The generate path already builds these in its block; these creates-guarded
+    # tasks cover the operator-supplied (repo) cert path, which only ships PEMs.
+    - name: derive CAS PKCS12 bundle if missing
+      shell: >-
+        openssl pkcs12 -export -inkey "{{ certificate_path }}/privkey.pem"
+        -in "{{ certificate_path }}/fullchain.pem"
+        -out "{{ certificate_path }}/cas.p12" -password pass:changeit -name cas
+      args:
+        creates: "{{ certificate_path }}/cas.p12"
+      when: fullchain_stat.stat.exists
+
+    - name: derive Java keystore if missing
+      shell: >-
+        keytool -importkeystore -deststorepass changeit -destkeypass changeit
+        -destkeystore "{{ certificate_path }}/thekeystore"
+        -srckeystore "{{ certificate_path }}/cas.p12" -srcstoretype PKCS12
+        -srcstorepass changeit -alias cas -noprompt
+      args:
+        creates: "{{ certificate_path }}/thekeystore"
+      when: fullchain_stat.stat.exists
+
+    - name: ensure permissions for keystore and certs
+      file:
+        path: "{{ item }}"
+        owner: root
+        group: root
+        mode: "{{ '0600' if (item.endswith('.key') or 'privkey' in item or item.endswith('thekeystore')) else '0644' }}"
+      loop:
+        - "{{ certificate_path }}/thekeystore"
+        - "{{ certificate_path }}/ca.crt"
+        - "{{ certificate_path }}/fullchain.pem"
+        - "{{ certificate_path }}/privkey.pem"
+      ignore_errors: yes
+
+    # These files live on the REMOTE host. lookup('file', ...) runs on the
+    # controller, so the old when: gated on the wrong filesystem. Use remote stat.
+    - name: stat keystore on remote host
+      stat:
+        path: "{{ certificate_path }}/thekeystore"
+      register: keystore_stat
+
+    - name: export cas cert (for troubleshooting) if keystore exists
+      shell: >-
+        keytool -exportcert -rfc -alias cas -keystore "{{ certificate_path }}/thekeystore" -storepass changeit -file "{{ certificate_path }}/thekeystore_cas.pem"
+      args:
+        creates: "{{ certificate_path }}/thekeystore_cas.pem"
+      when: keystore_stat.stat.exists
+
+    - name: stat ca.crt on remote host
+      stat:
+        path: "{{ certificate_path }}/ca.crt"
+      register: cacrt_stat
+
+    # The stack playbook creates /etc/docker-api later; ensure it exists before copy.
+    - name: ensure /etc/docker-api exists on host
+      file:
+        path: /etc/docker-api
+        state: directory
+        mode: '0755'
+      when: cacrt_stat.stat.exists
+
+    - name: copy ca.crt to /etc/docker-api if present
+      copy:
+        src: "{{ certificate_path }}/ca.crt"
+        dest: /etc/docker-api/ca.crt
+        owner: root
+        group: root
+        mode: '0644'
+        remote_src: yes
+      when: cacrt_stat.stat.exists
+
+    # Built here, after ca.crt is final, so every later playbook that verifies TLS finds
+    # it already in place. See the task file for why ca.crt on its own is not enough.
+    - name: build the TLS probe CA bundle
+      ansible.builtin.include_tasks: tasks/tls_probe_bundle.yml
+
+    # The operator has no other way to see which names ended up in the certificate, and a
+    # wrong INSTANCE_NAME or BASE_DOMAIN produces a certificate that is valid, installs
+    # cleanly, and matches nothing they will ever type. INSTALL_FOR_TEACHERS.md tells them
+    # to read these two lines, so they have to be printed on every run, not only on change.
+    - name: read the installed certificate's subject and names
+      ansible.builtin.shell: |
+        set -e
+        openssl x509 -in "{{ certificate_path }}/fullchain.pem" -noout -subject
+        openssl x509 -in "{{ certificate_path }}/fullchain.pem" -noout -ext subjectAltName \
+          | grep -v '^X509v3'
+      args:
+        executable: /bin/bash
+      register: installed_cert_names
+      changed_when: false
+      failed_when: false
+
+    - name: print the names this certificate covers
+      ansible.builtin.debug:
+        msg: "{{ installed_cert_names.stdout_lines | default(['no certificate readable at ' + certificate_path]) }}"
+
+    - name: restart docker-api service to pick up new certs (best-effort)
+      shell: docker service update --force mydocker_docker-api || true
+      ignore_errors: yes

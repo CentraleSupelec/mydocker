@@ -1,0 +1,87 @@
+---
+# OIDC half of the SSO smoke test, the counterpart of test_sso_flow_tasks.yml.
+#
+# Same shape as the CAS half: prove the login a student actually performs, write a summary
+# a failure can be read out of, then assert. The login itself is not implemented here - it
+# comes from tasks/auth_app_jwt.yml, so there is one code flow in the repository and not one
+# per caller.
+
+- name: Ensure SSO artifact directory exists
+  ansible.builtin.file:
+    path: "{{ install_check_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Read the realm's discovery document over the public address
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -sS
+      - --cacert
+      - "{{ certificate_path }}/probe-ca.pem"
+      - --resolve
+      - "{{ keycloak_domain }}:443:127.0.0.1"
+      - "https://{{ keycloak_domain }}/realms/{{ keycloak_app_realm }}/.well-known/openid-configuration"
+  register: oidc_discovery
+  changed_when: false
+  failed_when: false
+
+- name: Log in as the smoke-test user through the browser flow
+  ansible.builtin.include_tasks: auth_app_jwt.yml
+  vars:
+    auth_username: "{{ oidc_test_username }}"
+    auth_password: "{{ oidc_test_password }}"
+
+- name: Call an authenticated endpoint with the application JWT
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -sS
+      - --cacert
+      - "{{ certificate_path }}/probe-ca.pem"
+      - --resolve
+      - "{{ app_fqdn }}:443:127.0.0.1"
+      - -H
+      - "Authorization: Bearer {{ auth_app_jwt }}"
+      - "https://{{ app_fqdn }}/api/user/roles/"
+  register: oidc_roles
+  changed_when: false
+  failed_when: false
+
+- name: Set SSO smoke status facts
+  ansible.builtin.set_fact:
+    # The issuer is compared character for character because OIDCService.verifyToken
+    # compares it that way: a scheme or host mismatch reaches the teacher as "invalid
+    # token" with every visible setting correct.
+    oidc_smoke_issuer: "{{ (oidc_discovery.stdout | default('{}') | from_json).issuer | default('') }}"
+    oidc_smoke_expected_issuer: "https://{{ keycloak_domain }}/realms/{{ keycloak_app_realm }}"
+    oidc_smoke_jwks: "{{ (oidc_discovery.stdout | default('{}') | from_json).jwks_uri | default('') }}"
+    oidc_smoke_roles: "{{ (oidc_roles.stdout | default('')) | trim }}"
+
+- name: Save SSO smoke summary
+  ansible.builtin.copy:
+    dest: "{{ install_check_dir }}/sso_smoke_summary.txt"
+    content: |
+      provider: oidc (keycloak)
+      discovery_issuer: {{ oidc_smoke_issuer }}
+      expected_issuer: {{ oidc_smoke_expected_issuer }}
+      issuer_matches: {{ oidc_smoke_issuer == oidc_smoke_expected_issuer }}
+      jwks_uri: {{ oidc_smoke_jwks }}
+      app_jwt_returned: {{ auth_app_jwt is defined }}
+      roles_endpoint: {{ oidc_smoke_roles[:200] }}
+    mode: "0644"
+
+- name: Assert the OIDC smoke test succeeded
+  ansible.builtin.assert:
+    that:
+      - oidc_smoke_issuer == oidc_smoke_expected_issuer
+      - oidc_smoke_jwks | length > 0
+      - oidc_smoke_roles is search('ROLE_')
+    fail_msg: >-
+      OIDC smoke test FAILED. Discovery advertises "{{ oidc_smoke_issuer }}", the platform
+      expects "{{ oidc_smoke_expected_issuer }}"; the roles endpoint answered
+      "{{ oidc_smoke_roles[:200] }}". See {{ install_check_dir }}/sso_smoke_summary.txt
+    success_msg: >-
+      OIDC smoke test passed: the realm advertises {{ oidc_smoke_issuer }}, the browser code
+      flow returned an application token, and /api/user/roles/ answered
+      {{ oidc_smoke_roles[:80] }}

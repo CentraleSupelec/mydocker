@@ -1,0 +1,129 @@
+# GitLab CI for the MyDocker monolith installer.
+#
+# The presence of this file disables Auto DevOps, whose default pipeline tries a
+# Cloud Native Buildpack build and a Code Quality scan. Both require a Docker daemon
+# (tcp://docker:2375) that the runners do not provide, and neither is meaningful for
+# an Ansible playbook repository.
+#
+# This instance offers each runner host twice: a docker executor tagged `docker` and a
+# shell executor tagged `shell`. Almost all of them also accept untagged jobs, so an
+# untagged pipeline is a coin flip between the two - and the shell executor ignores
+# `image:`, runs unprivileged with no root, no apt and no python, which cannot run
+# ansible at all. Hence `tags: [docker]` below; it is load-bearing, not cosmetic.
+#
+# The runners are instance-level, so their `run_untagged` setting is not ours to change.
+# Do NOT "fix" a shell-executor failure by adding a skip-if-no-python guard: a job that
+# exits 0 without linting anything is a false green.
+#
+# Mirrors .github/workflows/ci.yml: lint the playbooks, then prove the canonical
+# installer path parses and the generated runtime configs render in both auth modes.
+
+---
+stages:
+  - lint
+  - validate
+
+default:
+  # Must be pinned: the docker executor otherwise falls back to the instance default
+  # image (ruby:3.3), which ships python3 without ensurepip.
+  image: python:3.11
+  # Selects the docker executors (runner3/4/5/6). Without this the job can land on a
+  # shell executor and die on `python: command not found`.
+  tags:
+    - docker
+
+variables:
+  # Keep collection installs inside the build dir so concurrent jobs on the same
+  # shell runner cannot fight over a shared ~/.ansible.
+  ANSIBLE_COLLECTIONS_PATH: "$CI_PROJECT_DIR/.ci-collections"
+  # render_check.yml writes its output here.
+  RUNNER_TEMP: "$CI_PROJECT_DIR/.ci-out"
+
+.install_deps: &install_deps
+  - set -eu
+  - python3 -m venv .ci-venv
+  - . .ci-venv/bin/activate
+  - python3 -m pip install --upgrade pip --quiet
+  - python3 -m pip install --quiet -r requirements.txt
+  - mkdir -p "$RUNNER_TEMP"
+  # community.general is required by bootstrap (community.general.ufw).
+  - ansible-galaxy collection install community.general --force
+  # The centralesupelec.mydocker collection is a git source on GitHub and may
+  # be unreachable from the runner. It is not needed for lint / syntax-check /
+  # render, so install it best-effort.
+  - >
+    ansible-galaxy collection install -r requirements.yml --force
+    || echo "WARN: collection unavailable on this runner; continuing (not needed for these checks)"
+
+ansible-lint:
+  stage: lint
+  before_script:
+    - *install_deps
+    - python3 -m pip install --quiet ansible-lint
+  # playbooks/tasks/ is included explicitly: playbooks/*.yml does not match it, so the
+  # shared task files - which carry the only real assertion in the smoke test and the TLS
+  # probe bundle every check depends on - went unlinted.
+  script:
+    - ansible-lint playbooks/*.yml playbooks/tasks/*.yml ci/*.yml
+    # Catches free-form shell strings Ansible cannot split into arguments - a class that
+    # syntax-check and lint both miss, and that aborts a play mid-install. See the script.
+    - python3 ci/check_freeform_shell.py
+    # The secret policy is written twice, in make preflight and in deploy_keycloak.yml, so
+    # that it is enforced both before and during a run, and the shipped auth defaults are
+    # written in group_vars, the Makefile and .env.example. This fails when they drift.
+    - python3 ci/check_secret_policy_parity.py
+    # Drives scripts/install_collections.sh through every branch with a stub
+    # ansible-galaxy. No network: the point is which decision it takes when Galaxy is
+    # unreachable, not whether Galaxy is up.
+    - bash ci/test_collections_gate.sh
+    # Drives `make preflight` with stub dig/nc/curl over ENABLE_KEYCLOAK unset, blank,
+    # true and false. The parity check above compares the declared defaults; this proves
+    # what the consumers actually resolve, which is where the split brain lived.
+    - bash ci/test_auth_defaults_gate.sh
+    - bash ci/test_first_deploy_gates.sh
+    - bash ci/test_diagnose_message.sh
+    - bash ci/test_make_init.sh
+
+render-and-syntax:
+  # Validates the SUPPORTED installer path: the canonical playbooks parse, and the
+  # generated runtime configs render in both auth modes. That is the whole of the
+  # deployment surface - there is no Compose path.
+  stage: validate
+  before_script:
+    - *install_deps
+  script:
+    - |
+      # Every playbook reachable from a `make` target, not just the install sequence:
+      # backup, restore, admin and test are the newest and least exercised part of the
+      # surface, and they were previously unchecked here.
+      PLAYS="playbooks/bootstrap_system.yml playbooks/install_docker.yml playbooks/init_swarm.yml playbooks/deploy_certificates.yml playbooks/certificates.yml playbooks/check_certificates.yml playbooks/deploy_keycloak.yml playbooks/deploy_mydocker_stack.yml playbooks/post_deploy.yml playbooks/test_installation.yml playbooks/test_lab_launch.yml playbooks/test_sso_flow.yml playbooks/prime_cas_keycloak_back.yml playbooks/backup.yml playbooks/restore.yml playbooks/fetch_install_check.yml"
+      for play in $PLAYS; do
+        ansible-playbook --syntax-check -i inventory/monolith.yml "$play"
+      done
+    # No override: renders under whatever auth_mode group_vars ships, which is the only
+    # run here that touches the shipped default at all. The two below pin a mode and would
+    # pass whatever that default became, so without this one a green pipeline says nothing
+    # about what a teacher installs. It asserts the shipped default renders consistently -
+    # the value itself is compared across group_vars, Makefile and .env.example by
+    # ci/check_secret_policy_parity.py.
+    - ansible-playbook ci/render_check.yml
+    - ansible-playbook ci/render_check.yml -e auth_mode=cas
+    - ansible-playbook ci/render_check.yml -e auth_mode=oidc
+    - |
+      for mode in cas oidc; do
+        python3 -c "import yaml; yaml.safe_load(open('$RUNNER_TEMP/docker-api-config.$mode.yml'))"
+      done
+    - |
+      # node is not guaranteed on a shell runner and cannot be installed without
+      # root, so the JS syntax check is best-effort. The YAML check above is not.
+      NODE=$(command -v node || command -v nodejs || true)
+      if [ -z "$NODE" ]; then
+        echo "WARN: node not present on this runner; skipping frontend config syntax check"
+        exit 0
+      fi
+      for mode in cas oidc; do
+        "$NODE" --check "$RUNNER_TEMP/front-config.$mode.js"
+      done
+
+# The venv, collections and rendered output are job-local scratch; never cache or
+# publish them.

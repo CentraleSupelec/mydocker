@@ -1,0 +1,7 @@
+# Monolith-only CA-trust layer on top of the collection-built Kaniko wrapper.
+# The upstream collection wrapper (kaniko-executor-my-docker) bakes registry creds but
+# NOT the self-signed CA, so Kaniko fails registry push with x509 "unknown authority" on
+# the self-signed monolith. Kaniko reads extra CAs from this bundle path. Harmless once a
+# real (publicly-trusted) cert is in use - the CA just becomes an unused trusted root.
+FROM kaniko-executor-my-docker
+COPY ca.crt /kaniko/ssl/certs/additional-ca-cert-bundle.crt

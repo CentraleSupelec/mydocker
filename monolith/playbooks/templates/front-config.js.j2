@@ -1,0 +1,32 @@
+window['MY_DOCKER_APP_CONSTANTS'] = {
+  back_url: "https://{{ monolith_fqdn }}/api/",
+  front_url: "https://{{ monolith_fqdn }}",
+  save_student_work_enabled: {{ (save_student_work_enabled | default(false)) | to_json }},
+  support_email: {{ (support_email | default(none)) | to_json }},
+  app_name: "MyDocker",
+  deployment_enabled: true,
+  polling_interval_in_milliseconds: {{ (front_to_back_polling_interval_for_active_courses_in_milliseconds | default(30000)) | int }},
+{#
+  Each mode ships only its own block. The sign-in page decides what to offer from what is
+  present: it shows a CAS button whenever cas.login_url is set, and an OIDC button per entry
+  in oidc_idps. Shipping the CAS block in oidc mode therefore put a second, broken button on
+  the login page - CAS rejects the service URL the front sends - so the two blocks are gated
+  symmetrically. The front builds config.cas with optional chaining, so omitting the block
+  leaves login_url undefined and hides the button rather than throwing.
+#}
+{% if auth_mode != 'oidc' %}
+  cas: {
+    login_url: "https://{{ cas_domain }}/cas/login",
+    logout_url: "https://{{ cas_domain }}/cas/logout",
+    service_url: "https://{{ monolith_fqdn }}/loginAccept"
+  },
+{% endif %}
+{% if auth_mode == 'oidc' %}
+  oidc_idps: [{"idp_hint": "keycloak", "title": "Keycloak"}],
+  oidc_client_id: "{{ keycloak_client_id }}",
+  oidc_authority: "https://{{ keycloak_domain }}/realms/{{ keycloak_app_realm }}",
+  oidc_scope: "openid profile email",
+  auto_login: false,
+{% endif %}
+  magic_link_expiration_in_minutes: 15
+};

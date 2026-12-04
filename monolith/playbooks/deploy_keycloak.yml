@@ -1,0 +1,452 @@
+---
+- name: deploy optional Keycloak
+  hosts: mydocker
+  become: true
+  vars:
+    # Merged into every keycloak_* module call below with `<<:`. Repeating six lines per task
+    # invited the drift this file already suffered once, where two tasks disagreed about which
+    # realm they authenticated against.
+    #
+    # The loopback route, not the public name: Caddy answers 404 on /admin and /realms/master
+    # by design, which is exactly the surface the admin API lives on. Plain HTTP over 127.0.0.1
+    # never leaves the host, so validate_certs has nothing to validate.
+    keycloak_auth: &keycloak_auth
+      auth_keycloak_url: "http://127.0.0.1:{{ keycloak_http_port }}"
+      auth_realm: master
+      auth_client_id: admin-cli
+      auth_username: "{{ keycloak_admin_user }}"
+      auth_password: "{{ keycloak_admin_password }}"
+      validate_certs: false
+  tasks:
+    - name: skip if not requested
+      meta: end_play
+      # `| bool` required: enable_keycloak arrives from -e as the string "false",
+      # and a non-empty string is truthy, so `not enable_keycloak` was False and this
+      # end_play never fired -- deploying Keycloak precisely when it was disabled.
+      when: not (enable_keycloak | bool)
+
+    - name: refuse to run with shipped secrets, before creating anything
+      # Ordering is the point: this used to sit after the network and the database were
+      # created, so a run that failed the check still left a postgres initialised with the
+      # shipped password, and that password is baked into the volume on first start.
+      ansible.builtin.assert:
+        that:
+          - keycloak_admin_password not in ["changeme", "admin", "secret"]
+          - keycloak_admin_password | length >= 12
+          - keycloak_db_password != "keycloakpass"
+        fail_msg: >-
+          Set KEYCLOAK_ADMIN_PASSWORD (at least 12 characters) and KEYCLOAK_DB_PASSWORD in
+          .env, both to values of your own. The admin account can mint a token for every user
+          on this installation.
+
+    - name: check whether the keycloak database already exists
+      # KEYCLOAK_DB_PASSWORD is written into the postgres volume when it initialises and is
+      # never read from the environment again. Changing it later recreates the container
+      # against a role whose password is still the old one, and Keycloak then cannot log in
+      # with a configuration that looks entirely correct.
+      community.docker.docker_volume_info:
+        name: keycloak-pgdata
+      register: keycloak_volume
+
+    - name: read the fingerprint of the password the database was built with
+      # Advising was not enough: a changed password printed a warning and then recreated the
+      # containers into the known failure, where postgres still holds the old role password
+      # and Keycloak cannot log in with a configuration that looks entirely correct.
+      #
+      # A fingerprint, not the password and not a salted hash: the suffix is a fixed string
+      # in this file, so it distinguishes this digest from any other use of the same value
+      # but adds no secrecy. It is enough for a 0600 drift sentinel sitting on the host
+      # beside the database it describes, and it is not a password store.
+      ansible.builtin.slurp:
+        src: /var/lib/mydocker/keycloak-db-password.sha256
+      register: keycloak_db_fingerprint
+      failed_when: false
+      when: keycloak_volume.exists | default(false)
+
+    - name: refuse to recreate the database against a password it does not have
+      ansible.builtin.assert:
+        that:
+          - keycloak_db_fingerprint.content | default('') | b64decode | trim
+            == (keycloak_db_password ~ 'mydocker-keycloak-db') | hash('sha256')
+        fail_msg: >-
+          KEYCLOAK_DB_PASSWORD does not match the password keycloak-pgdata was created with.
+          Postgres keeps the password given at initialisation and ignores the environment
+          afterwards, so recreating the container now would leave Keycloak unable to log in.
+          Either restore the original value in .env, or change the password inside postgres
+          first, or remove the keycloak-pgdata volume and lose the realm with it.
+      when:
+        - keycloak_volume.exists | default(false)
+        - keycloak_db_fingerprint.content is defined
+
+    - name: note that a volume predating fingerprints is on trial
+      # An older installation has no fingerprint. Refusing outright would strand it, but
+      # recording the password before anything has proved it is the poisoning this file is
+      # supposed to prevent: a wrong value would become authoritative, Keycloak would fail to
+      # reach its database, and the CORRECT password would then be rejected on the next run.
+      # So: say so now, prove it below, and only then write it down.
+      ansible.builtin.debug:
+        msg: >-
+          keycloak-pgdata exists with no recorded password fingerprint. This run will try the
+          current KEYCLOAK_DB_PASSWORD against it and record it only once Keycloak has proved
+          it can reach the database.
+      when:
+        - keycloak_volume.exists | default(false)
+        - keycloak_db_fingerprint.content is not defined
+
+    - name: ensure the host state directory exists
+      ansible.builtin.file:
+        path: /var/lib/mydocker
+        state: directory
+        mode: "0750"
+
+    - name: create the network Caddy reaches Keycloak on
+      # Keycloak is a plain container, not a stack service, so it is not on the overlay by
+      # default and `reverse_proxy keycloak:8080` in the Caddyfile cannot resolve it. Joining
+      # the overlay is what makes the vhost work; without it the public Keycloak name falls
+      # through to the front-end vhost, which answers 200 to every path, so a naive "does it
+      # respond" check passes while nothing works.
+      community.docker.docker_network:
+        name: caddy-overlay
+        driver: overlay
+        attachable: true
+        state: present
+
+    - name: run postgres for keycloak
+      docker_container:
+        name: keycloak-db
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: keycloak
+          POSTGRES_USER: keycloak
+          POSTGRES_PASSWORD: "{{ keycloak_db_password }}"
+        volumes:
+          - keycloak-pgdata:/var/lib/postgresql/data
+        networks:
+          - name: caddy-overlay
+        state: started
+        restart_policy: unless-stopped
+
+    - name: run Keycloak container
+      docker_container:
+        name: keycloak
+        image: "{{ keycloak_image }}"
+        # `start`, not `start-dev`. Dev mode keeps everything in an in-memory H2 database, so
+        # a container recreation loses the realm, the client and every user, while the
+        # keycloak-db postgres sits beside it unused. Measured on the test VM 2026-09-16.
+        # Plain `start`. The database vendor is a build-time option in Keycloak 21, and
+        # `start --optimized=false` skipped the rebuild, so the server came up on the image's
+        # default h2 build and died on `URL format error; must be "jdbc:h2:..."` while
+        # KC_DB=postgres sat in its environment. `start` performs the build when the
+        # configuration has changed.
+        command: start
+        restart_policy: unless-stopped
+        # Loopback only. Published on 0.0.0.0 this put the admin console on the public
+        # address; Keycloak's own sslRequired refusing plaintext from off-host was the only
+        # reason that was not immediately exploitable.
+        #
+        # Not "no ports at all", though, because the realm bootstrap needs a route: Caddy now
+        # answers 404 on /admin and /realms/master, which is exactly the surface the admin
+        # API lives on. Binding to 127.0.0.1 gives the modules a path from the managed host
+        # while leaving the public surface closed.
+        published_ports:
+          - "127.0.0.1:{{ keycloak_http_port }}:8080"
+        networks:
+          - name: caddy-overlay
+        # Without this, removing a variable does not count as a change: the module only
+        # checks that the ones named are present, so the container keeps running with an
+        # option that was deleted from this file. That is how a conflicting hostname option
+        # survived a deploy that reported ok, on 2026-09-16.
+        comparisons:
+          env: strict
+        env:
+          KEYCLOAK_ADMIN: "{{ keycloak_admin_user }}"
+          KEYCLOAK_ADMIN_PASSWORD: "{{ keycloak_admin_password }}"
+          # Persistence, so the bootstrap below survives a restart.
+          KC_DB: postgres
+          KC_DB_URL_HOST: keycloak-db
+          KC_DB_USERNAME: keycloak
+          KC_DB_PASSWORD: "{{ keycloak_db_password }}"
+          # Caddy terminates TLS and proxies plaintext inwards. Without these, the discovery
+          # document advertises whatever Host the caller used: on the test VM it announced
+          # `http://127.0.0.1:8080/realms/master`, which no browser can follow and which
+          # OIDCService.verifyToken rejects with nothing but "invalid token" to show for it.
+          # KC_PROXY is the Keycloak 21 spelling; 24+ renamed it to KC_PROXY_HEADERS.
+          # The full public URL, scheme included, and NOT alongside KC_HOSTNAME: Keycloak 21
+          # refuses to start with both, and it fails in a way nobody sees, because Caddy
+          # answers 200 from the front-end vhost while the container crash-loops behind it.
+          #
+          # The scheme has to be pinned rather than inferred. With KC_HOSTNAME alone, the
+          # discovery document advertised `http://<host>/realms/master`, while
+          # front-config.js.j2 builds its authority as `https://<host>/realms/mydocker`.
+          # OIDCService.verifyToken compares issuers character for character, so that
+          # mismatch reaches a teacher as "invalid token" with every setting looking correct.
+          # Both measured on the test VM, 2026-09-16.
+          KC_HOSTNAME_URL: "https://{{ keycloak_domain }}"
+          KC_HOSTNAME_ADMIN_URL: "https://{{ keycloak_domain }}"
+          KC_HOSTNAME_STRICT_BACKCHANNEL: "false"
+          KC_HTTP_ENABLED: "true"
+          KC_PROXY: edge
+        state: started
+
+    - name: wait for Keycloak to answer over the loopback route
+      # The readiness that matters is not "the container is up". Keycloak starts, connects to
+      # postgres, runs its migrations and only then serves a realm. A JSON discovery document
+      # is the first point at which database access is proved, which is why the fingerprint
+      # below is written here and nowhere earlier.
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ keycloak_http_port }}/realms/master/.well-known/openid-configuration"
+        return_content: true
+      register: keycloak_ready
+      until:
+        - keycloak_ready.status == 200
+        - keycloak_ready.json is defined
+        - keycloak_ready.json.issuer is defined
+      retries: 30
+      delay: 5
+
+    - name: assert Keycloak advertises the public HTTPS address
+      # Caught here rather than at login: the front end builds its authority as
+      # https://<host>/realms/<realm>, and OIDCService.verifyToken compares issuers character
+      # for character. A scheme or host mismatch reaches the teacher as "invalid token" with
+      # every visible setting correct.
+      ansible.builtin.assert:
+        that:
+          - keycloak_ready.json.issuer == "https://" ~ keycloak_domain ~ "/realms/master"
+        fail_msg: >-
+          Keycloak advertises {{ keycloak_ready.json.issuer }}, not
+          https://{{ keycloak_domain }}/realms/master. Tokens it issues will be rejected.
+
+    - name: record the password now that the database has been reached
+      ansible.builtin.copy:
+        dest: /var/lib/mydocker/keycloak-db-password.sha256
+        content: "{{ (keycloak_db_password ~ 'mydocker-keycloak-db') | hash('sha256') }}\n"
+        mode: "0600"
+
+    # --- realm bootstrap ----------------------------------------------------------------
+    # Declarative on purpose, applied on every run. The issuer, the client's redirect URIs and
+    # the front end's authority all derive from the address, so an address change has to be
+    # recoverable by rerunning this playbook. Anything hand-edited in the admin console is
+    # silently reverted here, which is the intended behaviour and not a limitation.
+
+    - name: create the realm the platform logs in to
+      community.general.keycloak_realm:
+        <<: *keycloak_auth
+        id: "{{ keycloak_app_realm }}"
+        realm: "{{ keycloak_app_realm }}"
+        display_name: MyDocker
+        enabled: true
+        # Set on the realm rather than left to KC_HOSTNAME_URL: a realm's frontendUrl takes
+        # precedence over the server-wide hostname in Keycloak 21, so a realm created without
+        # it can advertise a different issuer from the master realm the readiness gate above
+        # just checked.
+        attributes:
+          frontendUrl: "https://{{ keycloak_domain }}"
+        state: present
+
+    - name: create the teacher role the backend reads
+      # OIDCService promotes a user whose realm_access.roles contains this name. Without the
+      # role every account arrives as a student, and the promotion path teachers are told to
+      # use (the backend admin SQL) only covers CAS logins.
+      community.general.keycloak_role:
+        <<: *keycloak_auth
+        realm: "{{ keycloak_app_realm }}"
+        name: "{{ keycloak_teacher_role }}"
+        description: "Grants teacher rights in MyDocker"
+        state: present
+
+    - name: create the public client the front end authenticates with
+      community.general.keycloak_client:
+        <<: *keycloak_auth
+        realm: "{{ keycloak_app_realm }}"
+        client_id: "{{ keycloak_client_id }}"
+        name: MyDocker
+        protocol: openid-connect
+        # Public with PKCE, because the front end is a browser application and holds no
+        # secret. S256 is enforced here rather than trusted from the client library.
+        public_client: true
+        standard_flow_enabled: true
+        direct_access_grants_enabled: false
+        service_accounts_enabled: false
+        # Exactly the two URLs the front end asks for, from
+        # newdockerfront authentication.module.ts: redirectUrl <origin>/loginAccept and
+        # postLogoutRedirectUri <origin>/login?preventAutoSignIn=true. Keycloak matches the
+        # post-logout URL against this list, and a query string needs the trailing wildcard.
+        redirect_uris:
+          - "https://{{ monolith_fqdn }}/loginAccept"
+          - "https://{{ monolith_fqdn }}/login*"
+        web_origins:
+          - "https://{{ monolith_fqdn }}"
+        attributes:
+          pkce.code.challenge.method: "S256"
+        protocol_mappers:
+          # Keycloak does not put the client id in an access token's `aud` by default. This
+          # backend checks `azp`, which is filled in without a mapper, so the mapper is belt
+          # and braces for any consumer that checks `aud` instead.
+          - name: mydocker-audience
+            protocol: openid-connect
+            protocolMapper: oidc-audience-mapper
+            config:
+              included.client.audience: "{{ keycloak_client_id }}"
+              access.token.claim: "true"
+              id.token.claim: "false"
+        state: present
+
+    - name: create the realm users
+      # email is mandatory, not decoration: the backend creates its user row from the token's
+      # `email` claim and the column is unique, so an account without one cannot complete a
+      # first login.
+      community.general.keycloak_user:
+        <<: *keycloak_auth
+        realm: "{{ keycloak_app_realm }}"
+        username: "{{ item.username }}"
+        email: "{{ item.email | default(item.username ~ '@' ~ keycloak_user_email_domain) }}"
+        first_name: "{{ item.first_name | default(item.username) }}"
+        last_name: "{{ item.last_name | default('MyDocker') }}"
+        # Per user, because disabling an account in the list is the documented way to take
+        # someone's access away without deleting them. `| bool` because `enabled: "false"` as
+        # a string, which is what `-e` produces, is truthy on its own and would enable exactly
+        # the account someone was trying to shut off.
+        enabled: "{{ (item.enabled | default(true)) | bool }}"
+        email_verified: true
+        credentials:
+          - type: password
+            value: "{{ item.password }}"
+            temporary: false
+        state: present
+      loop: "{{ keycloak_users }}"
+      loop_control:
+        label: "{{ item.username }}"
+      no_log: true
+
+    # --- password convergence ------------------------------------------------------------
+    # `keycloak_user` writes `credentials` only when it creates the account. On a user that
+    # already exists it leaves the password alone, so a password changed in the console, or a
+    # password edited in this inventory, never reached the realm: the bootstrap reported
+    # `changed=0` and the account kept the old value. Measured on the test VM 2026-09-17, after
+    # a password set by hand survived a full run.
+    #
+    # That contradicted the rule this playbook exists to enforce, and it breaks more than tidiness
+    # now that priming logs in as `back_admin_username`: a drifted password makes that login fail,
+    # and the OIDC branch is fatal by design.
+    #
+    # `force: true` on the module would also fix it, by deleting and recreating the account. That
+    # takes the user's id, their sessions and anything linked to it with them, so it is not an
+    # option for accounts a person has already used. An explicit reset-password call changes the
+    # credential and nothing else.
+
+    - name: get an admin token for the password reset
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ keycloak_http_port }}/realms/master/protocol/openid-connect/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          client_id: admin-cli
+          grant_type: password
+          username: "{{ keycloak_admin_user }}"
+          password: "{{ keycloak_admin_password }}"
+      register: keycloak_admin_token
+      no_log: true
+
+    - name: find the id of each realm user
+      ansible.builtin.uri:
+        url: >-
+          http://127.0.0.1:{{ keycloak_http_port }}/admin/realms/{{ keycloak_app_realm
+          }}/users?username={{ item.username | urlencode }}&exact=true
+        headers:
+          Authorization: "Bearer {{ keycloak_admin_token.json.access_token }}"
+      register: keycloak_user_lookup
+      loop: "{{ keycloak_users }}"
+      loop_control:
+        label: "{{ item.username }}"
+      no_log: true
+
+    - name: set each password to the one in the list
+      # Reports changed on every run, and that is honest rather than tidy: this writes a new
+      # salted hash each time. Keycloak will not say whether a new password equals the old one,
+      # so the alternative was to claim "ok" while replacing a credential, which is the kind of
+      # quiet lie that makes a changed count worth nothing. Making it genuinely idempotent needs
+      # a password fingerprint stored beside the realm, the way keycloak-db-password.sha256
+      # works above; worth doing if the noise ever costs more than the honesty.
+      ansible.builtin.uri:
+        url: >-
+          http://127.0.0.1:{{ keycloak_http_port }}/admin/realms/{{ keycloak_app_realm
+          }}/users/{{ item.0.json[0].id }}/reset-password
+        method: PUT
+        headers:
+          Authorization: "Bearer {{ keycloak_admin_token.json.access_token }}"
+        body_format: json
+        body:
+          type: password
+          value: "{{ item.1.password }}"
+          temporary: false
+        status_code: [204]
+      loop: "{{ keycloak_user_lookup.results | zip(keycloak_users) | list }}"
+      loop_control:
+        label: "{{ item.1.username }}"
+      when: item.0.json | length > 0
+      changed_when: true
+      no_log: true
+
+    - name: set the teacher role to match the list
+      # Every user in the list, not only the teachers: a task that loops over the teachers
+      # alone can grant the role but can never take it back, so demoting someone by editing
+      # `teacher: true` out of the list would leave them a teacher until the realm is rebuilt.
+      # The state is computed per user, so the list is the whole truth in both directions.
+      #
+      # It cannot reach a user who was deleted from the list entirely. Removing an account is
+      # not done here on purpose: this playbook does not own every user in the realm, and a
+      # sweep of "everyone not in the list" would delete accounts that arrived from a real
+      # identity provider. Remove such a user in the admin console, or disable them in the list.
+      community.general.keycloak_user_rolemapping:
+        <<: *keycloak_auth
+        realm: "{{ keycloak_app_realm }}"
+        target_username: "{{ item.username }}"
+        roles:
+          - name: "{{ keycloak_teacher_role }}"
+        # `| bool` before the ternary: a non-empty string is truthy, so `teacher: "false"`
+        # would have granted the role it was written to withhold.
+        state: "{{ (item.teacher | default(false)) | bool | ternary('present', 'absent') }}"
+      loop: "{{ keycloak_users }}"
+      loop_control:
+        label: "{{ item.username }}"
+
+    - name: read the realm's discovery document over the loopback route
+      ansible.builtin.uri:
+        url: >-
+          http://127.0.0.1:{{ keycloak_http_port }}/realms/{{ keycloak_app_realm
+          }}/.well-known/openid-configuration
+        return_content: true
+      register: keycloak_realm_discovery
+      until:
+        - keycloak_realm_discovery.status == 200
+        - keycloak_realm_discovery.json is defined
+        - keycloak_realm_discovery.json.issuer is defined
+      retries: 10
+      delay: 3
+
+    - name: assert the realm's issuer is the public HTTPS address
+      # The issuer is compared character for character because OIDCService.verifyToken compares
+      # it that way: a scheme or host mismatch reaches the teacher as "invalid token" with
+      # every setting looking correct.
+      #
+      # Only the issuer and the authorization endpoint are checked here. The backchannel
+      # endpoints in this copy of the document are http://127.0.0.1:8080/..., which is correct
+      # and not a defect: KC_HOSTNAME_STRICT_BACKCHANNEL is false, so Keycloak builds them from
+      # the host of the request, and this request came over the loopback route. Asserting https
+      # on them here fails a healthy realm. Measured on the test VM 2026-09-17.
+      ansible.builtin.assert:
+        that:
+          - keycloak_realm_discovery.json.issuer ==
+            "https://" ~ keycloak_domain ~ "/realms/" ~ keycloak_app_realm
+          - keycloak_realm_discovery.json.authorization_endpoint is match("^https://")
+        fail_msg: >-
+          The {{ keycloak_app_realm }} realm advertises
+          {{ keycloak_realm_discovery.json.issuer }} rather than
+          https://{{ keycloak_domain }}/realms/{{ keycloak_app_realm }}. The front end sends
+          that exact authority and the backend compares it character for character, so logins
+          would fail with nothing but "invalid token".
+
+    # The public route is NOT checked here. This playbook runs before the stack, so Caddy
+    # does not exist yet on a first install and the check could only ever pass on a host
+    # that was already serving - which is how it survived until the first blank-host run.
+    # post_deploy.yml gates the public route, after the stack is up.

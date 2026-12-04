@@ -1,0 +1,202 @@
+---
+- name: post deployment sanity checks
+  hosts: mydocker
+  become: true
+  # Site identity (base_domain/run_domain/monolith_fqdn) and versions now live in
+  # inventory/group_vars/all.yml, which auto-loads at inventory precedence and is
+  # overridable per-site. No vars_files (it would override inventory customizations).
+  tasks:
+    # This playbook is also the body of `make status`, so it has to stand on its own on a
+    # host that was installed before the probe bundle existed. Rebuilding it is idempotent.
+    - name: ensure the TLS probe CA bundle exists
+      ansible.builtin.include_tasks: tasks/tls_probe_bundle.yml
+
+    - name: list docker services
+      shell: docker service ls
+      register: services
+    - debug:
+        var: services.stdout_lines
+
+    # The raw table above showed `mydocker_backend replicated 0/1` with nothing saying that
+    # was the failure, and a teacher read past it. Report only, never fail: this also runs at
+    # the end of `make install`, while services may still be starting, and the gates below
+    # already fail on what matters.
+    - name: list services that are not fully running
+      ansible.builtin.shell: |
+        docker service ls --format '{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}.Replicas{{ '}}' }}' \
+          | awk '!/completed/ { split($2, r, "/"); if (r[2] + 0 > 0 && r[1] + 0 < r[2] + 0) print $1 " (" r[1] " of " r[2] " running)" }'
+      register: services_down
+      changed_when: false
+
+    - name: say which services are not running
+      ansible.builtin.debug:
+        msg:
+          - "NOT RUNNING: {{ services_down.stdout_lines | join(', ') }}"
+          - "Right after make install, wait 2 minutes and run make status again."
+          - "If it stays, see docs/KNOWN_ISSUES.md, or run make diagnose and send the file."
+      when: services_down.stdout_lines | length > 0
+
+    # CAS is owned by the stack service behind Caddy (the standalone CAS container
+    # is removed by the stack). Verify the live path: Caddy on :443 for the public
+    # CAS host. --resolve avoids depending on external DNS from the VM itself.
+    #
+    # Verified against probe-ca.pem, not ca.crt. An unknown issuer still fails the
+    # handshake, so this remains a real gate, but it now holds in both certificate modes:
+    # ca.crt alone covers only the self-signed *.run names, and cas_domain is served by an
+    # ACME certificate. Requires curl rc == 0 AND HTTP 200, so it asserts certificate
+    # validity and CAS health together; a `-k` plus `failed_when: false` check would pass
+    # unconditionally and prove nothing.
+    - name: curl CAS login page via Caddy (cert-verified, 443)
+      shell: >
+        curl -sS --cacert {{ certificate_path }}/probe-ca.pem
+        --resolve {{ cas_domain }}:443:127.0.0.1
+        -o /dev/null -w "%{http_code}"
+        https://{{ cas_domain }}/cas/login
+      register: cascheck
+      changed_when: false
+      failed_when: cascheck.rc != 0 or cascheck.stdout != "200"
+    - debug:
+        msg: "CAS via Caddy (cert-verified): HTTP {{ cascheck.stdout }}"
+
+    # Measured live 2026-08-25, after the host had sat idle ~51 days: the first CAS
+    # login stalled 9.83s inside CasController before the outbound serviceValidate
+    # even went out; the next one took 4ms. A CAS service ticket lives 10s by
+    # default, so that first attempt lost the race against the TTL and the user got
+    # "An error occured during ticket verification". Retrying worked, which is why
+    # this reads as a flake rather than a bug.
+    #
+    # Cause is host memory pressure, NOT lazy client init: the VM has 3.9G RAM with
+    # ~1.5G pushed into swap, so during a long idle the backend JVM's pages are
+    # evicted and the first request that touches them pays major page faults off a
+    # 92%-full disk. Restarting the service does NOT reproduce it (measured 47ms) --
+    # a restart faults everything back into RAM. So warming at deploy time cannot
+    # cure the idle case, and this task does not claim to: the real remedy is to
+    # stop overcommitting the host (see the orphaned keycloak service, which is
+    # excluded from the stack spec when enable_keycloak is false but is not removed
+    # by `docker stack deploy`, and so keeps idling on ~186M).
+    #
+    # What this pair is worth keeping for: the probe below leaves the path warm
+    # after a deploy, and the assert that follows is a real gate on the
+    # backend -> CAS hop. A bogus ticket still traverses the full path
+    # (DispatcherServlet -> RestTemplate -> CAS serviceValidate) and comes back
+    # INVALID_TICKET, so it exercises the hop without authenticating anything.
+    - name: warm backend CAS validation path (leaves it warm after a deploy)
+      shell: >
+        curl -sS --cacert {{ certificate_path }}/probe-ca.pem
+        --resolve {{ monolith_fqdn }}:443:127.0.0.1
+        -o /dev/null -w "%{http_code}"
+        -G --data-urlencode "serviceURL=https://{{ monolith_fqdn }}/loginAccept"
+        "https://{{ monolith_fqdn }}/api/auth/cas/ST-warmup-invalid-probe"
+      register: caswarm
+      changed_when: false
+      failed_when: caswarm.rc != 0
+
+    # Gate, not decoration: re-probe and require the round trip to fit well inside
+    # the service-ticket TTL. Threshold is half the 10s CAS default, so it passes
+    # with a wide margin when healthy (~36ms measured live) and fails loudly if the
+    # backend -> CAS hop degrades badly enough to start losing tickets.
+    #
+    # Deliberately NOT done here: widening the ticket TTL. It is available
+    # per-service -- add serviceTicketExpirationPolicy
+    # (DefaultRegisteredServiceServiceTicketExpirationPolicy, numberOfUses 1,
+    # timeToLive) to templates/cas_service_loginAccept.json.j2 -- but a longer TTL
+    # widens the replay window for an intercepted ticket, and it would hide the
+    # memory-pressure symptom described above instead of fixing it.
+    - name: assert warm CAS validation fits inside the service-ticket TTL budget
+      shell: >
+        curl -sS --cacert {{ certificate_path }}/probe-ca.pem
+        --resolve {{ monolith_fqdn }}:443:127.0.0.1
+        -o /dev/null -w "%{time_total}"
+        -G --data-urlencode "serviceURL=https://{{ monolith_fqdn }}/loginAccept"
+        "https://{{ monolith_fqdn }}/api/auth/cas/ST-warmup-invalid-probe"
+      register: caswarmtime
+      changed_when: false
+      failed_when: caswarmtime.rc != 0 or (caswarmtime.stdout | float) > 5.0
+    - debug:
+        msg: "Backend CAS validate path warm: {{ caswarmtime.stdout }}s (budget 5.0s, CAS ticket TTL 10s)"
+
+    # The login path that ships has to be gated, not printed. Under auth_mode: oidc the CAS
+    # probes above still run, because CAS stays deployed behind the flag, but they say
+    # nothing about whether a student can log in: that goes through Keycloak. Discovery is
+    # read over the public address and through Caddy, with the certificate verified, and
+    # the issuer is compared character for character because OIDCService.verifyToken
+    # compares it that way - a scheme or host mismatch reaches the teacher as "invalid
+    # token" with every visible setting correct.
+    - name: read the realm discovery document via Caddy (cert-verified, 443)
+      when: auth_mode == 'oidc'
+      ansible.builtin.command:
+        argv:
+          - curl
+          - -sS
+          - --fail-with-body
+          - --cacert
+          - "{{ certificate_path }}/probe-ca.pem"
+          - --resolve
+          - "{{ keycloak_domain }}:443:127.0.0.1"
+          - "https://{{ keycloak_domain }}/realms/{{ keycloak_app_realm }}/.well-known/openid-configuration"
+      register: oidccheck
+      changed_when: false
+
+    - name: gate the OIDC login path
+      when: auth_mode == 'oidc'
+      vars:
+        discovery: "{{ oidccheck.stdout | from_json }}"
+        expected_issuer: "https://{{ keycloak_domain }}/realms/{{ keycloak_app_realm }}"
+        expected_origin: "https://{{ keycloak_domain }}/"
+      block:
+        # Asserted before anything advertised in the document is fetched. The issuer is
+        # compared character for character because OIDCService.verifyToken compares it that
+        # way - a scheme or host mismatch reaches the teacher as "invalid token" with every
+        # visible setting correct - and jwks_uri has to be on the same origin, because a
+        # document that can point the probe at any host it likes is not a check.
+        - name: assert the realm advertises this installation's issuer and its own JWKS
+          # Every endpoint a client will follow is checked for https as well. A 200 on this
+          # name proves nothing by itself: the front-end vhost answers 200 with an HTML page
+          # on every path it does not match, which once passed two rounds of checking against
+          # a Keycloak that was never reached. A parsed issuer is what distinguishes them.
+          ansible.builtin.assert:
+            that:
+              - discovery.issuer | default('') == expected_issuer
+              - discovery.jwks_uri | default('') is string
+              - discovery.jwks_uri | default('') is match(expected_origin | regex_escape)
+              - discovery.authorization_endpoint | default('') is match("^https://")
+              - discovery.token_endpoint | default('') is match("^https://")
+            fail_msg: >-
+              Keycloak advertises issuer "{{ discovery.issuer | default('none') }}" and JWKS
+              "{{ discovery.jwks_uri | default('none') }}"; this installation is
+              "{{ expected_issuer }}" on "{{ expected_origin }}". Every token it issues
+              would be rejected by the backend, which compares the issuer character for
+              character.
+
+        - name: fetch the advertised JWKS
+          ansible.builtin.command:
+            argv:
+              - curl
+              - -sS
+              - --cacert
+              - "{{ certificate_path }}/probe-ca.pem"
+              - --resolve
+              - "{{ keycloak_domain }}:443:127.0.0.1"
+              - -o
+              - /dev/null
+              - -w
+              - "%{http_code}"
+              - "{{ discovery.jwks_uri }}"
+          register: jwkscheck
+          changed_when: false
+          failed_when: jwkscheck.rc != 0 or jwkscheck.stdout != "200"
+
+        - name: report the OIDC gate
+          ansible.builtin.debug:
+            msg: >-
+              Keycloak via Caddy (cert-verified): issuer {{ discovery.issuer }}, signing keys
+              HTTP {{ jwkscheck.stdout }}
+
+    - name: print useful URLs
+      vars:
+        login_url: "{{ 'https://' ~ monolith_fqdn ~ ' (Keycloak: https://' ~ keycloak_domain ~ ')' if auth_mode == 'oidc' else 'https://' ~ cas_domain ~ '/cas/login' }}"
+      debug:
+        msg: |
+          Frontend: https://{{ monolith_fqdn }}
+          Login:    {{ login_url }}   (auth_mode: {{ auth_mode }})
+          Harbor:   separate, not Caddy-routed (only if ENABLE_HARBOR)

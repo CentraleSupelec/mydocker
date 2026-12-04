@@ -1,0 +1,24 @@
+{#
+  The query string is part of the service URL CAS matches, and the front end always sends
+  one: sign-in builds service=<front>/loginAccept?redirectTo=<path>. A pattern anchored
+  straight after /loginAccept matched the REST smoke test, which sends no query, and
+  rejected every browser login with "Application Not Authorized to Use CAS".
+
+  The host goes through regex_escape because this value is a regex: an unescaped dot matches
+  any character, so the pattern would also accept hosts that merely look like this one, and
+  CAS would hand them a service ticket. The whole pattern goes through to_json so the
+  backslashes regex_escape produces survive into valid JSON.
+#}
+{
+  "@class": "org.apereo.cas.services.RegexRegisteredService",
+  "id": {{ service_id }},
+  "name": "{{ service_name }}",
+  "serviceId": {{ ('^https?://' ~ (monolith_fqdn | regex_escape) ~ '(:[0-9]+)?/loginAccept(\\?.*)?$') | to_json }},
+  "description": "Regex-matching CAS service for MyDocker /loginAccept, browser and smoke test",
+  "evaluationOrder": 1000,
+  "enabled": true,
+  "accessStrategy": {
+    "@class": "org.apereo.cas.services.DefaultRegisteredServiceAccessStrategy",
+    "enabled": true
+  }
+}

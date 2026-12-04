@@ -1,0 +1,28 @@
+# Example CAS user list (monolith).
+#
+# This is an EXAMPLE / format reference. There is no runtime users file: users are
+# defined in the `cas_users` variable in inventory/group_vars/all.yml and joined at
+# deploy time into CAS_AUTHN_ACCEPT_USERS (CAS core "accept" handler) on the cas
+# service. Edit the variable, then redeploy the stack.
+#
+# (CAS's on-disk file/CSV store needs module cas-server-support-generic, which is
+#  NOT bundled in the apereo/cas image - see docs/technical/CAS_USERS_AND_LOGIN_ROUTING.md.)
+#
+# Format of each entry: "username::password".
+#   - "::" separates username and password. A password may contain a comma (entries
+#     are comma-joined into the env value) but must not contain "::".
+#   - plaintext, and visible in `docker service inspect mydocker_cas`. Fine for the
+#     monolith/test host; not for production.
+#
+# The group_vars block that produces the users below:
+#
+#   cas_users:
+#     - "cassuser::Mellon"
+#     - "alice::s3cret"
+#     - "bob::hunter2"
+#
+# ...renders to: CAS_AUTHN_ACCEPT_USERS="cassuser::Mellon,alice::s3cret,bob::hunter2"
+
+cassuser::Mellon
+alice::s3cret
+bob::hunter2

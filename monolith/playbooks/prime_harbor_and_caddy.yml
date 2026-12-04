@@ -1,0 +1,138 @@
+---
+# playbooks/prime_harbor_and_caddy.yml
+# Idempotent priming tasks for local Harbor (project + robot creation)
+# and optional Caddy certificate propagation into the monolith certificate path.
+# This playbook is safe for the toy-project: tasks are guarded by `when` so nothing
+# runs unless the operator enables the corresponding variables in inventory.
+
+- name: Prime Harbor and Caddy (project, robot, and certs)
+  hosts: mydocker
+  become: yes
+  gather_facts: false
+
+  vars:
+    certificate_path: /certs/secret/cert
+    harbor_api_base: "https://{{ registry_address | default('localhost') }}"
+
+  tasks:
+    - name: Show priming plan (debug)
+      debug:
+        msg: |
+          Priming plan: registry={{ registry_address | default('unset') }} create_project={{ create_harbor_project | default(false) }} create_robot={{ create_harbor_robot | default(false) }} caddy_copy={{ caddy_copy_to_certificate_path | default(false) }}
+
+    - name: Create Harbor project (idempotent)
+      uri:
+        url: "{{ harbor_api_base }}/api/v2.0/projects"
+        method: POST
+        user: "{{ harbor_admin_user }}"
+        password: "{{ harbor_admin_password }}"
+        headers: { 'Content-Type': 'application/json' }
+        body_format: json
+        body:
+          project_name: "{{ harbor_project_name }}"
+          metadata: { public: "false" }
+        status_code: [201,409]
+        validate_certs: no
+      when: create_harbor_project | default(false) and not ansible_check_mode
+
+    - name: Create Harbor admin account (idempotent)
+      uri:
+        url: "{{ harbor_api_base }}/api/v2.0/users"
+        method: POST
+        user: "{{ harbor_admin_user }}"
+        password: "{{ harbor_admin_password }}"
+        headers: { 'Content-Type': 'application/json' }
+        body_format: json
+        body:
+          username: "{{ harbor_admin_user }}"
+          password: "{{ harbor_admin_password }}"
+        status_code: [201,409]
+        validate_certs: no
+      when: create_harbor_admin | default(false) and harbor_admin_user is defined and harbor_admin_password is defined and not ansible_check_mode
+
+    - name: Create Harbor robot account for project (idempotent)
+      uri:
+        url: "{{ harbor_api_base }}/api/v2.0/projects/{{ harbor_project_name }}/robots"
+        method: POST
+        user: "{{ harbor_admin_user }}"
+        password: "{{ harbor_admin_password }}"
+        headers: { 'Content-Type': 'application/json' }
+        body_format: json
+        body:
+          name: "{{ robot_name | default('robot-' + harbor_project_name) }}"
+          disable: false
+          access:
+            - resource: "repository"
+              action: "push"
+              resource_name: "{{ harbor_project_name }}/*"
+        status_code: [201,409]
+        return_content: yes
+        validate_certs: no
+      register: harbor_robot
+      when: create_harbor_robot | default(false) and not ansible_check_mode
+
+    - name: Set registry credentials from created robot
+      set_fact:
+        registry_username: "{{ harbor_robot.json.name }}"
+        registry_password: "{{ harbor_robot.json.token }}"
+      when: create_harbor_robot | default(false) and harbor_robot is defined and harbor_robot.json is defined and not ansible_check_mode
+
+    - name: Login to registry with created/declared robot credentials
+      community.docker.docker_login:
+        registry_url: "{{ registry_address }}"
+        username: "{{ registry_username }}"
+        password: "{{ registry_password }}"
+      when: registry_address is defined and registry_username is defined and registry_password is defined and not ansible_check_mode
+
+    - name: "Fallback: docker login via shell if docker_login module unavailable"
+      shell: |
+        echo "{{ registry_password }}" | docker login {{ registry_address }} --username {{ registry_username }} --password-stdin
+      args:
+        warn: false
+      when: registry_address is defined and registry_username is defined and registry_password is defined and (ansible_facts.packages['python3-docker'] is not defined) and not ansible_check_mode
+
+    - name: Persist created robot token to file (restricted permissions)
+      copy:
+        content: "{{ registry_password }}\n"
+        dest: "{{ certificate_path | default('/certs/secret/cert') }}/harbor_robot_token.txt"
+        mode: '0600'
+      when: persist_robot_token | default(false) and registry_password is defined and registry_password != '' and not ansible_check_mode
+
+    - name: Optionally copy Caddy fullchain into monolith certificate path
+      copy:
+        src: "{{ caddy_cert_file_source_path }}"
+        dest: "{{ certificate_path }}/fullchain.pem"
+        remote_src: yes
+        backup: yes
+      when: caddy_copy_to_certificate_path | default(false) and caddy_cert_file_source_path is defined and not ansible_check_mode
+
+    - name: Optionally copy Caddy privkey into monolith certificate path
+      copy:
+        src: "{{ caddy_privkey_file_source_path }}"
+        dest: "{{ certificate_path }}/privkey.pem"
+        remote_src: yes
+        backup: yes
+      when: caddy_copy_to_certificate_path | default(false) and caddy_privkey_file_source_path is defined and not ansible_check_mode
+
+    - name: Force rolling-update of Caddy service to pick up new certs
+      shell: docker service update --force mydocker_caddy
+      args:
+        warn: false
+      when: caddy_copy_to_certificate_path | default(false) and not ansible_check_mode
+
+    - name: Force rolling-update of Harbor services (if present)
+      shell: |
+        docker service ls --filter name=mydocker_harbor -q | xargs -r -n1 docker service update --force
+      args:
+        warn: false
+      when: caddy_copy_to_certificate_path | default(false) and not ansible_check_mode
+
+    - name: "Note: registry login is available to subsequent tasks if registry_username/registry_password are set"
+      debug:
+        msg: "registry_username={{ registry_username | default('unset') }} (do not print tokens in real logs)"
+
+    - name: Example (comment) - push build image to registry (disabled by default)
+      debug:
+        msg: |
+          To push builder images enable `push_build_image: true` and ensure `registry_address` and `build_image` variables are set. See comments in docs/technical/PRIMING_HARBOR_CADDY.md
+      when: false

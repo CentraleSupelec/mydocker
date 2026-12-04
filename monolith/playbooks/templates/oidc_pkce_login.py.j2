@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Log in the way a browser does, and hand back the application JWT.
+
+Authorization code flow with PKCE against the realm's own login form, exactly what
+authentication.module.ts asks for: same client, same redirect, same challenge method. The
+password grant is deliberately not used here - it is disabled on this public client, and a
+test that turned it on to log in would be proving a path no student can take.
+
+Credentials arrive in the environment and leave through curl's stdin, never through a
+command line: argv is readable by every process on the host through /proc, and Ansible
+echoes it back in its own failure output.
+
+stdout carries the application JWT and nothing else. Everything a failure needs is written
+to the report file, which holds no token and no password, because the caller runs this task
+with no_log and has nothing else left to show.
+
+Environment: OIDC_LOGIN_USERNAME, OIDC_LOGIN_PASSWORD_FILE (a file holding the password)
+"""
+
+import base64
+import hashlib
+import html
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+KEYCLOAK = "https://{{ keycloak_domain }}"
+RUN = "https://{{ monolith_fqdn }}"
+REALM = "{{ keycloak_app_realm }}"
+CLIENT = "{{ keycloak_client_id }}"
+REDIRECT = RUN + "/loginAccept"
+CA = "{{ ca_path }}"
+REPORT = "{{ auth_login_report }}"
+
+USER = os.environ["OIDC_LOGIN_USERNAME"]
+# Read from a root-only file: an environment value set by Ansible is part of the command it
+# runs, which shows in `ps` on the VM and at -vvv.
+with open(os.environ["OIDC_LOGIN_PASSWORD_FILE"], encoding="utf-8") as f:
+    PASSWORD = f.read()
+
+# A jar of its own per run, removed at the end. A shared one left the realm's SSO cookie on
+# disk between runs, and the second run would then be answered with a redirect straight to
+# a code instead of a login form - the flow this is meant to prove would be skipped, and
+# two runs at once would trample each other's session.
+SCRATCH = os.path.dirname(REPORT)
+jar_fd, JAR = tempfile.mkstemp(prefix="oidc_pkce_", suffix=".cookies", dir=SCRATCH)
+os.close(jar_fd)
+os.chmod(JAR, 0o600)
+
+report_lines = []
+
+
+def note(line):
+    report_lines.append(line)
+
+
+def write_report():
+    with open(REPORT, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(report_lines) + "\n")
+    os.chmod(REPORT, 0o600)
+
+
+def scrub(text):
+    return text.replace(PASSWORD, "***") if PASSWORD else text
+
+
+def curl(args, form=None, body=None, allow_http_error=False):
+    # --resolve pins both public names to the loopback: this runs on the VM itself, which
+    # does not necessarily resolve its own public names to itself. --fail-with-body turns an
+    # HTTP error into a non-zero exit while still handing back whatever the server said, so
+    # a 503 from Caddy is reported as a 503 and not as an unparseable page.
+    #
+    # `form` is urlencoded here and handed to curl on stdin as `-d @-`. Passing it as
+    # `--data-urlencode name=value` would put the password, the authorization code and the
+    # access token in a command line every process on the host can read.
+    base = ["curl", "-sS", "--cacert", CA, "-c", JAR, "-b", JAR,
+            "--resolve", "{{ keycloak_domain }}:443:127.0.0.1",
+            "--resolve", "{{ monolith_fqdn }}:443:127.0.0.1"]
+    if not allow_http_error:
+        base.append("--fail-with-body")
+    stdin = None
+    if form is not None:
+        stdin = urllib.parse.urlencode(form)
+        base += ["-d", "@-"]
+    elif body is not None:
+        stdin = body
+        base += ["-d", "@-"]
+    done = subprocess.run(base + args, capture_output=True, text=True, check=False, input=stdin)
+    if done.returncode != 0:
+        note(f"curl exited {done.returncode}: {scrub(done.stderr.strip())[:300]}")
+    return done.stdout
+
+
+def fail(code, line):
+    note(line)
+    write_report()
+    os.unlink(JAR)
+    sys.exit(code)
+
+
+try:
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+
+    auth_url = f"{KEYCLOAK}/realms/{REALM}/protocol/openid-connect/auth?" + urllib.parse.urlencode({
+        "client_id": CLIENT,
+        "response_type": "code",
+        "scope": "openid profile email",
+        "redirect_uri": REDIRECT,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    })
+
+    # Headers and body together: an authenticated session is answered with a redirect
+    # carrying the code, an anonymous one with the login page. Both are valid answers and
+    # the second is the one this normally takes.
+    body_fd, body_path = tempfile.mkstemp(prefix="oidc_pkce_", suffix=".html", dir=SCRATCH)
+    os.close(body_fd)
+    headers = curl(["-D", "-", "-o", body_path, auth_url], allow_http_error=True)
+    with open(body_path, encoding="utf-8", errors="replace") as handle:
+        page = handle.read()
+    os.unlink(body_path)
+
+    code = None
+    location = re.search(r"(?i)^location:\s*(\S+)", headers, re.M)
+    if location:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(location.group(1)).query)
+        code = query.get("code", [None])[0]
+        note("the realm answered the authorization request with an existing session")
+
+    if code is None:
+        form = re.search(r'action="([^"]+)"', page)
+        if not form:
+            fail(10, "NO_LOGIN_FORM: the realm served neither a login page nor a code")
+        action = html.unescape(form.group(1))
+
+        headers = curl(["-D", "-", "-o", "/dev/null", action],
+                       form={"username": USER, "password": PASSWORD},
+                       allow_http_error=True)
+        location = re.search(r"(?i)^location:\s*(\S+)", headers, re.M)
+        if not location:
+            fail(11, f"NO_REDIRECT: the realm did not authenticate {USER}")
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(location.group(1)).query)
+        if "code" not in query:
+            fail(12, f"NO_CODE: {scrub(location.group(1))[:160]}")
+        code = query["code"][0]
+
+    token_response = curl([f"{KEYCLOAK}/realms/{REALM}/protocol/openid-connect/token"],
+                          form={"grant_type": "authorization_code", "client_id": CLIENT,
+                                "code": code, "redirect_uri": REDIRECT,
+                                "code_verifier": verifier},
+                          allow_http_error=True)
+    token = json.loads(token_response or "{}")
+    if "access_token" not in token:
+        fail(13, f"NO_TOKEN: {scrub(token_response)[:160]}")
+
+    claims = json.loads(base64.urlsafe_b64decode(token["access_token"].split(".")[1] + "==="))
+    note("authenticated " + str(claims.get("preferred_username"))
+         + " azp=" + str(claims.get("azp"))
+         + " realm roles=" + ",".join(sorted(claims.get("realm_access", {}).get("roles", []))))
+
+    jwt = curl(["-H", "Content-Type: application/json", f"{RUN}/api/auth/oidc/"],
+               body=json.dumps({"accessToken": token["access_token"]}),
+               allow_http_error=True).strip()
+    # Shape-checked rather than tested for emptiness: the backend answers 200 with a
+    # plain-text error body when it rejects a token, and that string would otherwise ride
+    # along as "Authorization: Bearer <error>" and fail several tasks later as an
+    # unexplained 401.
+    if not re.match(r"^eyJ[\w-]*\.[\w-]*\.[\w-]*$", jwt):
+        fail(14, f"BACKEND_REJECTED: {scrub(jwt)[:200]}")
+
+    note("the backend exchanged the token for an application JWT")
+    write_report()
+    print(jwt, end="")
+finally:
+    if os.path.exists(JAR):
+        os.unlink(JAR)

@@ -1,0 +1,34 @@
+---
+- name: initialize single-node swarm
+  hosts: mydocker
+  become: true
+  tasks:
+    - name: check if swarm is already initialized
+      shell: docker info --format '{{"{{.Swarm.LocalNodeState}}"}}'
+      register: swarm_state
+      changed_when: false
+
+    - name: init swarm if not already
+      shell: docker swarm init --advertise-addr {{ swarm_init_advertise_addr | default(ansible_host) }}
+      when: swarm_state.stdout != 'active'
+      register: init_result
+
+    # Runs unconditionally. It used to be gated on `swarm_state.stdout == 'active'`, but
+    # swarm_state is captured BEFORE the init above, so on a virgin host the state is
+    # 'inactive', the swarm gets created, and the labels were then skipped - they only
+    # appeared on a second run of this playbook. That made a first install and a converged
+    # install two different machines. Labelling is idempotent, so there is nothing to gate.
+    #
+    # `role` is set to worker only. The previous form passed
+    # `--label-add role=manager --label-add role=worker`, which is the same key twice, so
+    # worker silently won; this preserves the value that was actually in effect instead of
+    # pretending both were set.
+    - name: label node
+      shell: |
+        TARGET=$(docker node ls --filter role=manager -q | head -n1)
+        if [ -z "$TARGET" ]; then
+          TARGET=$(docker node ls -q | head -n1)
+        fi
+        docker node update --label-add role=worker \
+          --label-add shared-pool=true{% if monolithic | bool %} --label-add monolithic=true{% endif %} \
+          "$TARGET"

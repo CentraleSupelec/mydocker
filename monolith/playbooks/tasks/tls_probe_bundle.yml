@@ -1,0 +1,119 @@
+---
+# Builds {{ certificate_path }}/probe-ca.pem, the CA bundle in-repo TLS checks use when
+# they need to reach this deployment's own services.
+#
+# One deliberate exception: playbooks/check_certificates.yml must NOT use this bundle.
+# That check asks whether a BROWSER would trust what is served, and this bundle exists
+# precisely to trust the self-signed and staging roots a browser does not. Verifying
+# against it would report every untrusted certificate as fine, which is the failure that
+# check exists to catch.
+#
+# Why a bundle and not just ca.crt. This deployment serves two different kinds of
+# certificate at once: the apex run and cas hostnames get an ACME certificate, while the
+# lab wildcard *.run and the internal registry keep the self-signed one. A check pinned to
+# ca.crt alone therefore cannot verify half of its own targets.
+#
+# Pinning ca.crt appeared to work only by accident: on Debian and Ubuntu, curl is built
+# with a default CA *path* (/etc/ssl/certs) as well as a CA bundle, and --cacert replaces
+# only the bundle. The system roots stayed trusted, so Let's Encrypt PRODUCTION
+# certificates verified through them while ca.crt covered the self-signed names. Two
+# consequences, both bad:
+#
+#   * the checks accepted any publicly trusted certificate for those hostnames, so they
+#     never proved what their comments claimed;
+#   * with letsencrypt_staging enabled, the chain ends at a staging root that is in
+#     neither store, so every check failed with curl exit 60 while the stack was healthy.
+#     That is the mode the install guide recommends for a first run.
+#
+# Measured on Ubuntu 22.04 (curl 7.81.0, OpenSSL 3.0.2): a production chain verifies
+# against the system store, a staging chain does not, and no staging root ships in
+# ca-certificates. So the bundle is assembled explicitly: the self-signed CA, the system
+# roots, and - only in staging mode - the Let's Encrypt staging roots.
+#
+# Included by deploy_certificates.yml and by the playbooks that probe this deployment's
+# own services, so each one can be run on its own. Rebuilding is cheap and idempotent.
+# check_certificates.yml is the exception described above and must not include it.
+
+- name: ensure the certificate directory exists (probe bundle)
+  ansible.builtin.file:
+    path: "{{ certificate_path }}"
+    state: directory
+    mode: "0755"
+
+# Fetched rather than vendored: shipping someone else's root in this repo would need
+# rotating by hand. Failure is tolerated because an air-gapped host cannot reach it, and
+# in that case the bundle is simply built without the staging roots.
+- name: fetch the Let's Encrypt staging roots (staging mode only)
+  ansible.builtin.get_url:
+    url: "https://letsencrypt.org/certs/staging/{{ item }}"
+    dest: "{{ certificate_path }}/{{ item }}"
+    mode: "0644"
+  loop:
+    - letsencrypt-stg-root-x1.pem
+    - letsencrypt-stg-root-x2.pem
+  register: staging_roots
+  failed_when: false
+  when:
+    - use_letsencrypt | default(false) | bool
+    - letsencrypt_staging | default(false) | bool
+
+- name: warn when the staging roots could not be fetched
+  ansible.builtin.debug:
+    msg: >-
+      Could not download the Let's Encrypt staging roots, so TLS checks against the run and
+      cas hostnames will fail while letsencrypt_staging is true. Either give this host
+      outbound access to letsencrypt.org, or set letsencrypt_staging to false.
+  when:
+    - use_letsencrypt | default(false) | bool
+    - letsencrypt_staging | default(false) | bool
+    - staging_roots is defined
+    - staging_roots.results | default([]) | selectattr('failed', 'defined')
+      | selectattr('failed') | list | length > 0
+
+# Passed as `cmd:` rather than as the module's free-form argument on purpose. Free-form
+# strings go through Ansible's argument splitter first, which fails the whole task load on
+# an odd number of quote characters anywhere in the script - including inside a shell
+# comment. An apostrophe in the word "Let's" in one of the comments below was enough to
+# abort the play with "failed at splitting arguments, either an unbalanced jinja2 block or
+# quotes". `cmd:` is handed to the module verbatim, so the script can contain whatever a
+# shell script normally contains.
+#
+# Note that neither --syntax-check nor ansible-lint catches that: this file is reached by
+# include_tasks, which is resolved at run time, so nothing parses the script until the play
+# is actually executing.
+- name: assemble the TLS probe CA bundle
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      CP="{{ certificate_path }}"
+      tmp=$(mktemp "$CP/.probeca.XXXXXX")
+      : > "$tmp"
+      # the self-signed CA, which covers *.run (labs) and the internal registry
+      if [ -f "$CP/ca.crt" ]; then cat "$CP/ca.crt" >> "$tmp"; fi
+      # the distribution trust store, which covers the public ACME roots
+      for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+        if [ -f "$f" ]; then cat "$f" >> "$tmp"; break; fi
+      done
+      # the staging roots, present only when they were fetched above
+      for f in "$CP"/letsencrypt-stg-root-*.pem; do
+        if [ -f "$f" ]; then cat "$f" >> "$tmp"; fi
+      done
+      if [ ! -s "$tmp" ]; then
+        rm -f "$tmp"
+        echo "EMPTY: no CA material found to build a probe bundle" >&2
+        exit 1
+      fi
+      chmod 644 "$tmp"
+      if cmp -s "$tmp" "$CP/probe-ca.pem" 2>/dev/null; then
+        rm -f "$tmp"; echo UNCHANGED
+      else
+        mv -f "$tmp" "$CP/probe-ca.pem"; echo CHANGED
+      fi
+    executable: /bin/bash
+  register: probe_bundle
+  # Exact match, not a substring test: "CHANGED" is a substring of "UNCHANGED", so an
+  # `in` test reported every converged run as changed. The script itself is idempotent
+  # (verified: the file is left untouched and a fresh rebuild is byte-identical), so the
+  # over-reporting was purely in this line - and idempotence is how an operator judges
+  # whether a re-run did anything.
+  changed_when: (probe_bundle.stdout | trim) == 'CHANGED'

@@ -1,0 +1,50 @@
+---
+# Proves the login path that ships, not a fixed one: auth_mode selects which half runs, and
+# both halves end at an application token obtained the way a browser obtains it.
+- name: MyDocker monolith -- end-to-end SSO smoke test
+  hosts: mydocker
+  become: true
+  gather_facts: false
+  vars:
+    install_check_dir: /tmp/install_check
+    cas_test_username: cassuser
+    # Both passwords are read from the lists, so changing cassuser's password (make preflight
+    # warns about "Mellon") does not break this test.
+    cas_test_password: >-
+      {{ cas_users | default([]) | select('match', '^' ~ (cas_test_username | regex_escape) ~ '::')
+         | map('regex_replace', '^[^:]*::', '') | first | default('Mellon') }}
+    # Same account on both sides: it is in cas_users and in keycloak_users, so the smoke
+    # test works whichever provider auth_mode selects.
+    oidc_test_username: cassuser
+    oidc_test_password: >-
+      {{ keycloak_users | default([]) | selectattr('username', 'equalto', oidc_test_username)
+         | map(attribute='password') | first | default('Mellon') }}
+    ca_path: "{{ certificate_path | default('/certs/secret/cert') }}/probe-ca.pem"
+    cas_fqdn: "{{ cas_domain | default('mydocker-monolith-cas.example.org') }}"
+    app_fqdn: "{{ monolith_fqdn | default('mydocker-monolith-run.example.org') }}"
+
+  tasks:
+    - name: Ensure the TLS probe CA bundle exists
+      ansible.builtin.include_tasks: tasks/tls_probe_bundle.yml
+
+    # Both includes below are conditional, so an auth_mode neither of them matches would
+    # skip the whole test and report success. The seam's own assertion cannot catch that:
+    # it lives inside the half that never runs.
+    - name: Assert auth_mode selects a provider this test can exercise
+      ansible.builtin.assert:
+        that: auth_mode in ['cas', 'oidc']
+        fail_msg: >-
+          auth_mode is "{{ auth_mode }}"; the only providers with a login implementation are
+          "cas" and "oidc", so there is no SSO flow to smoke-test.
+
+    - name: Run the CAS smoke tasks
+      ansible.builtin.include_tasks: tasks/test_sso_flow_tasks.yml
+      when: auth_mode == 'cas'
+
+    - name: Run the OIDC smoke tasks
+      ansible.builtin.include_tasks: tasks/test_oidc_flow_tasks.yml
+      when: auth_mode == 'oidc'
+
+    - name: Show SSO artifacts location
+      ansible.builtin.debug:
+        msg: "SSO smoke artifacts are in {{ install_check_dir }} (summary: {{ install_check_dir }}/sso_smoke_summary.txt)"

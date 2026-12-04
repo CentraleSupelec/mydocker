@@ -1,0 +1,181 @@
+---
+# Report on the certificates actually being served, in words the operator can act on.
+#
+# Runs ON THE VM, not on the operator's machine. The control machine is only ever
+# guaranteed to have Ansible; it may be NixOS, FreeBSD or Windows, so openssl, timeout
+# and shell behaviour cannot be assumed there. The VM is Ubuntu 22.04 and known.
+#
+# Probes 127.0.0.1 with SNI rather than resolving the public name, the same technique
+# post_deploy.yml already uses. That asks Caddy directly "what do you serve for this
+# name", which is the question, and it works before public DNS exists.
+#
+# WHICH names are probed matters, because this deployment serves certificates from two
+# different places. With use_letsencrypt true, Caddy obtains its own certificates over
+# HTTP-01 for the fixed names, while registry.<run_domain> and every student lab are
+# served the file certificate from {{ certificate_path }}, which is what
+# playbooks/certificates.yml installs. Probing only the fixed names would let the
+# wildcard behind every student lab expire while this report stayed clean, so
+# registry.<run_domain> is probed as the witness for the file certificate.
+#
+# Deliberately does NOT use tasks/tls_probe_bundle.yml. That bundle exists so internal
+# checks can trust the self-signed and staging roots this deployment uses; here the
+# question is whether a BROWSER would trust what is served, so the system store is the
+# only correct trust anchor.
+
+- name: Report on the certificates being served
+  hosts: mydocker
+  become: true
+  gather_facts: false
+
+  vars:
+    warn_days: 21
+    checked_domains:
+      - "{{ run_domain }}"
+      - "{{ cas_domain }}"
+      # Witness for the file certificate; see the note above.
+      - "registry.{{ run_domain }}"
+
+  tasks:
+    # Whether renewal is actually happening is established from three facts, not from a
+    # variable name. `use_letsencrypt` no longer means what it says: under the nip.io
+    # design Caddy sits on the file-certificate branch with that flag false while lego
+    # keeps the file renewed. And `is-enabled` alone is not evidence either, since a timer
+    # left behind by a change of certificate mode still reports enabled while renewing
+    # nothing.
+    - name: is the renewal timer loaded and waiting
+      ansible.builtin.command: systemctl is-active mydocker-cert-renew.timer
+      register: renewal_timer_active
+      changed_when: false
+      failed_when: false
+
+    - name: did the last renewal attempt fail
+      ansible.builtin.command: systemctl is-failed mydocker-cert-renew.service
+      register: renewal_service_failed
+      changed_when: false
+      failed_when: false
+
+    - name: is there a production certificate lego actually owns
+      # Provenance. A timer with no lego certificate behind it is a leftover, not a
+      # managed deployment, and must not be reported as one.
+      ansible.builtin.stat:
+        path: "{{ lego_root }}/prod/certificates/_.{{ base_domain }}.crt"
+      register: lego_production_certificate
+
+    - name: inspect what Caddy serves for each name
+      # /bin/bash explicitly. Ansible's shell module defaults to /bin/sh, which on Ubuntu
+      # is dash, and dash rejects `set -o pipefail` outright with rc=2 before running a
+      # single line. Without this the whole check silently never ran.
+      ansible.builtin.shell: |
+        set -uo pipefail
+        managed={{ ((renewal_timer_active.stdout | trim == 'active')
+                    and lego_production_certificate.stat.exists) | ternary('yes', 'no') }}
+        # Timer running but no production certificate yet: renewal is set up and the real
+        # certificate was never obtained (a staging run, or a first request that failed).
+        # This used to fall into the "not renewed automatically, run make certs" branch, which
+        # installs a self-signed certificate: the opposite of what that host needs.
+        timer_only={{ ((renewal_timer_active.stdout | trim == 'active')
+                       and not lego_production_certificate.stat.exists) | ternary('yes', 'no') }}
+        last_run_failed={{ (renewal_service_failed.stdout | trim == 'failed') | ternary('yes', 'no') }}
+        expect_trusted={{ (use_letsencrypt | default(true) | bool) | ternary('yes', 'no') }}
+        [ "$managed" = yes ] && expect_trusted=yes
+        warn_seconds=$(( {{ warn_days }} * 24 * 60 * 60 ))
+        problems=0
+
+        for host in {{ checked_domains | map('quote') | join(' ') }}; do
+          raw=$(mktemp)
+          timeout 10 openssl s_client -connect 127.0.0.1:443 -servername "$host" \
+            </dev/null >"$raw" 2>&1
+
+          summary=$(openssl x509 -noout -issuer -enddate <"$raw" 2>/dev/null | tr '\n' ' ')
+          if [ -z "$summary" ]; then
+            printf '  %-45s could not be reached\n' "$host"
+            problems=1; rm -f "$raw"; continue
+          fi
+
+          # Days remaining, spelled out. The raw notAfter date is a fact; "expires in 9 days"
+          # is a fact someone can act on, and this report is read by a teacher under time
+          # pressure, not by an engineer with a calendar open. Falls back silently to the
+          # date alone if the end date will not parse, since the threshold check below is
+          # what actually gates the verdict.
+          end_date=$(openssl x509 -noout -enddate <"$raw" 2>/dev/null | cut -d= -f2)
+          days_left=""
+          if [ -n "$end_date" ]; then
+            end_epoch=$(date -d "$end_date" +%s 2>/dev/null || true)
+            if [ -n "$end_epoch" ]; then
+              days_left=$(( (end_epoch - $(date +%s)) / 86400 ))
+            fi
+          fi
+          if [ -n "$days_left" ]; then
+            printf '  %-45s %s(expires in %s days)\n' "$host" "$summary" "$days_left"
+          else
+            printf '  %-45s %s\n' "$host" "$summary"
+          fi
+
+          if [ "$expect_trusted" = yes ] && ! grep -q "Verify return code: 0 (ok)" "$raw"; then
+            reason=$(grep -m1 "Verify return code:" "$raw" | sed 's/.*: //')
+            printf '  %-45s NOT TRUSTED by browsers: %s\n' "$host" "${reason:-unknown}"
+            problems=1
+          fi
+
+          # A DNS SAN must exist before -checkhost is consulted. OpenSSL falls back to the
+          # common name when there are no SANs and reports a match; browsers have not
+          # accepted a CN-only certificate for years, so -checkhost alone would pass a
+          # certificate no visitor can use.
+          if ! openssl x509 -noout -ext subjectAltName <"$raw" 2>/dev/null | grep -q 'DNS:'; then
+            printf '  %-45s WRONG CERTIFICATE: it has no DNS name in it at all\n' "$host"
+            problems=1
+          elif ! openssl x509 -noout -checkhost "$host" <"$raw" >/dev/null 2>&1; then
+            covers=$(openssl x509 -noout -ext subjectAltName <"$raw" 2>/dev/null | tr -d ' \n')
+            printf '  %-45s WRONG CERTIFICATE: it covers %s\n' "$host" "$covers"
+            problems=1
+          fi
+
+          if ! openssl x509 -checkend "$warn_seconds" -noout <"$raw" >/dev/null 2>&1; then
+            printf '  %-45s EXPIRES within {{ warn_days }} days\n' "$host"
+            problems=1
+          fi
+          rm -f "$raw"
+        done
+
+        if [ "$last_run_failed" = yes ]; then
+          echo
+          echo "  The last automatic renewal attempt FAILED."
+          problems=1
+        fi
+
+        if [ "$problems" = 1 ]; then
+          echo
+          echo "  Something above is wrong, and visitors will see it."
+          echo
+          if [ "$managed" = yes ]; then
+            echo "  Renewal normally happens on its own, every day, with nothing for you"
+            echo "  to do. Seeing this message means it has not been working for a while."
+            echo
+            echo "  What to do:"
+            echo "    1. run  make renew     to renew the certificate now"
+          elif [ "$timer_only" = yes ]; then
+            echo "  Automatic renewal is set up, but the real certificate has not been"
+            echo "  obtained yet."
+            echo
+            echo "  What to do:"
+            echo "    1. if .env has LETSENCRYPT_STAGING=true, set it to false"
+            echo "    2. run  make renew     to get the real certificate now"
+          else
+            echo "  Certificates are NOT renewed automatically on this installation."
+            echo "  They have to be regenerated by hand before they run out."
+            echo
+            echo "  What to do:"
+            echo "    1. run  make certs     to generate fresh certificates"
+            echo "    2. run  make install   to put them in place"
+          fi
+          echo "    then run  make status  again and check the report is clean"
+          echo "    if it is not, run  make diagnose  and send the file when asking for help"
+        fi
+      args:
+        executable: /bin/bash
+      register: certificate_report
+      changed_when: false
+
+    - name: show the report
+      ansible.builtin.debug:
+        msg: "{{ certificate_report.stdout_lines }}"

@@ -1,0 +1,103 @@
+---
+# Record every swarm service-level event to a file, so a service that disappears can be
+# attributed afterwards.
+#
+# Why this exists: on 2026-09-16 a first install finished with every play reporting
+# failed=0 and the mydocker_frontend service removed, leaving the site on 502. By the time
+# anyone looked, Docker's in-memory event ring had rolled over - health-check exec events
+# evict it within the hour - so the removal could not be attributed to anything.
+#
+# Deliberately NOT part of the install path. A teacher does not need a debugging recorder
+# running forever; this is opt-in for a host under investigation:
+#
+#   ./scripts/run_ansible.sh playbooks/enable_service_event_recorder.yml
+#   ./scripts/run_ansible.sh -e recorder_state=absent playbooks/enable_service_event_recorder.yml
+- name: swarm service event recorder
+  hosts: mydocker
+  become: true
+
+  vars:
+    recorder_state: present
+    recorder_log: /var/log/mydocker-service-events.log
+
+  tasks:
+    - name: stop the ad-hoc recorder if one is running
+      # Earlier investigation started this by hand with nohup. The bracket in the pattern
+      # keeps pkill from matching its own command line and killing the task that runs it.
+      ansible.builtin.shell: pkill -f 'docker events --filter type=serv[i]ce' || true
+      changed_when: false
+
+    - name: install the recorder unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/mydocker-service-events.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Record docker swarm service events for post-mortem attribution
+          Requires=docker.service
+          After=docker.service
+
+          [Service]
+          Type=simple
+          # No shell: systemd appends the output itself, so there is no pipeline whose
+          # exit status could be lost and nothing to quote wrongly.
+          ExecStart=/usr/bin/docker events --filter type=service --format '{{ '{{' }}.Time{{ '}}' }} {{ '{{' }}.Action{{ '}}' }} {{ '{{' }}.Actor.Attributes.name{{ '}}' }}'
+          StandardOutput=append:{{ recorder_log }}
+          StandardError=journal
+          # dockerd restarts, and the stream ends with it. Always come back.
+          Restart=always
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      when: recorder_state == 'present'
+      register: recorder_unit
+
+    - name: cap the log so it cannot fill the disk
+      ansible.builtin.copy:
+        dest: /etc/logrotate.d/mydocker-service-events
+        mode: "0644"
+        content: |
+          {{ recorder_log }} {
+              weekly
+              rotate 8
+              compress
+              missingok
+              notifempty
+              copytruncate
+          }
+      when: recorder_state == 'present'
+
+    - name: reload systemd after a unit change
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: recorder_unit.changed | default(false)
+
+    - name: enable and start the recorder
+      ansible.builtin.systemd:
+        name: mydocker-service-events.service
+        enabled: true
+        state: "{{ 'restarted' if recorder_unit.changed | default(false) else 'started' }}"
+      when: recorder_state == 'present'
+
+    - name: remove the recorder
+      when: recorder_state == 'absent'
+      block:
+        - name: stop and disable it
+          ansible.builtin.systemd:
+            name: mydocker-service-events.service
+            enabled: false
+            state: stopped
+          failed_when: false
+
+        - name: delete the unit and the logrotate rule
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/systemd/system/mydocker-service-events.service
+            - /etc/logrotate.d/mydocker-service-events
+
+        - name: reload systemd
+          ansible.builtin.systemd:
+            daemon_reload: true

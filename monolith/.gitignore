@@ -1,0 +1,166 @@
+## mydocker-monolith .gitignore (delivery repository)
+##
+## This repository is the teacher-facing installer. Anything that is internal to
+## the development workflow, machine-specific, or a credential must never enter
+## its history.
+
+# --- Secrets and credentials (highest priority) -----------------------------
+# Environment files hold Harbor/registry passwords, DB passwords, ACME email.
+.env
+.env.*
+!.env.example
+
+# Ansible vault passwords
+*.vault
+*.vault-pass
+*.vault-password
+.vault-pass*
+
+# TLS material. Only the generator script and the openssl config ship; the
+# resulting certificate and private key are per-installation output.
+ssl/*.key
+ssl/*.crt
+ssl/*.pem
+ssl/*.csr
+ssl/*.srl
+certs/
+*.p12
+*.pfx
+
+# SSH keys. Public keys are also excluded: the installer generates its own.
+assets/id_rsa*
+assets/debian_autogen*
+assets/certs/
+assets/*.pem
+assets/*.key
+assets/*.csr
+id_rsa*
+*.pub
+!*.example.pub
+
+# Harbor / registry robot credentials produced by priming
+robot-*.json
+harbor-robot*
+
+# --- Internal development material -----------------------------------------
+# Working notes, review kits, and post-mortems. Reference paths and wave labels
+# in these files mean nothing to an external installer.
+docs/internal/
+notes.txt
+notes-ssl-selfsigned.txt
+Makefile.local
+*.postmortem.md
+
+# Agent and assistant configuration
+CLAUDE.md
+RTK.md
+AGENTS.md
+.mcp.json
+.qwen/
+.claude/
+.cgcignore
+.cgc-watch.pid
+graphify-out/
+
+# --- Runtime and build artifacts -------------------------------------------
+# Python virtualenv created by run_ansible.sh
+.venv/
+venv/
+**/.venv/
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+pip-wheel-metadata/
+
+# Ansible
+*.retry
+fact_cache/
+.ansible/
+
+# Diagnostics fetched off the host by fetch_install_check.yml / make diagnose
+artifacts/
+install-check/
+tmp/
+tmp_*
+*.log
+
+# Compose overrides are per-installation
+docker-compose.override.yml
+
+# Repository archives
+*.zip
+*.tar.gz
+
+# --- Editor and OS ---------------------------------------------------------
+.vscode/
+.idea/
+*.iml
+*.swp
+.DS_Store
+Thumbs.db
+
+# Manifest produced by the delivery builder; not part of the installer
+.delivery-manifest.txt
+
+# --- Default-deny allowlists for the shared working tree --------------------
+# Development happens in this repository now, so the working tree also holds
+# internal docs and debug playbooks that must never reach the history. Both
+# directories are default-deny: only the installer set is trackable, and adding
+# a shipped file requires an explicit exception here. These rules do not
+# untrack files that are already committed.
+
+# Delivery tooling builds the filtered repository; it has no place inside it.
+scripts/delivery/
+
+# Docs: only the shipped set ships. The three files a teacher needs sit at the top
+# level; everything an operator needs is under docs/technical/. Adding a file to
+# either level requires an exception here.
+docs/*
+!docs/README.md
+!docs/GETTING_STARTED.md
+!docs/FIRST_COURSE.md
+!docs/KNOWN_ISSUES.md
+!docs/technical/
+docs/technical/*
+!docs/technical/ARCHITECTURE.md
+!docs/technical/INSTALL_FOR_TEACHERS.md
+!docs/technical/CAS_USERS_AND_LOGIN_ROUTING.md
+!docs/technical/DNS-CONFIG.md
+!docs/technical/PRIMING_CAS_KEYCLOAK_BACK.md
+!docs/technical/PRIMING_HARBOR_CADDY.md
+!docs/technical/REGISTRY_AND_TLS.md
+!docs/technical/WHEN_YOUR_ADDRESS_CHANGES.md
+!docs/technical/RUNNING_THE_PLAYBOOKS.md
+
+# Playbooks: only the install path ships. Debug, archive, and fetched
+# artifacts stay local. tasks/ and templates/ ship whole.
+playbooks/*
+!playbooks/tasks/
+!playbooks/templates/
+!playbooks/backup.yml
+!playbooks/bootstrap_system.yml
+!playbooks/certificates.yml
+!playbooks/check_certificates.yml
+!playbooks/deploy_certificates.yml
+!playbooks/enable_service_event_recorder.yml
+!playbooks/deploy_harbor.yml
+!playbooks/deploy_keycloak.yml
+!playbooks/deploy_mydocker_stack.yml
+!playbooks/fetch_install_check.yml
+!playbooks/init_swarm.yml
+!playbooks/install_docker.yml
+!playbooks/post_deploy.yml
+!playbooks/prime_cas_keycloak_back.yml
+!playbooks/restore.yml
+!playbooks/prime_environment.yml
+!playbooks/prime_harbor_and_caddy.yml
+!playbooks/teardown_lab_smoke.yml
+!playbooks/test_installation.yml
+!playbooks/test_lab_launch.yml
+!playbooks/test_sso_flow.yml
+!playbooks/validate_priming.yml
+
+# Local-only runtime state not covered above
+.ansible-tmp/
+github-centralesupelec/

@@ -1,0 +1,121 @@
+---
+# CI render-check: render the generated runtime configs locally (no VM) and assert
+# they fully render. These are the artifacts the supported installer actually writes —
+# front runtime config and docker-api config — so validating them in CI catches template
+# regressions before they reach a deployment.
+#
+# Run three times. Without an override first, which renders under the auth_mode group_vars
+# ships and is the only run that says anything about what a teacher installs, then once per
+# pinned mode - a pinned run passes whatever the shipped default became:
+#   ansible-playbook ci/render_check.yml
+#   ansible-playbook ci/render_check.yml -e auth_mode=cas
+#   ansible-playbook ci/render_check.yml -e auth_mode=oidc
+#
+# Variables come from the single authoritative inventory/group_vars/all.yml; neither
+# template depends on host facts, so connection: local is sufficient.
+- name: Render generated configs locally for validation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../inventory/group_vars/all.yml
+  vars:
+    out_dir: "{{ lookup('env', 'RUNNER_TEMP') | default('/tmp', true) }}"
+  tasks:
+    - name: Render frontend runtime config
+      template:
+        src: "{{ playbook_dir }}/../playbooks/templates/front-config.js.j2"
+        dest: "{{ out_dir }}/front-config.{{ auth_mode }}.js"
+
+    - name: Render docker-api config
+      template:
+        src: "{{ playbook_dir }}/../playbooks/templates/docker-api-config.yml.j2"
+        dest: "{{ out_dir }}/docker-api-config.{{ auth_mode }}.yml"
+
+    - name: Assert no unrendered Jinja remains in either output
+      # bracket classes avoid a literal "{{" that Ansible would try to template here
+      shell: >
+        ! grep -RnE '[{][{]|[{]%'
+        "{{ out_dir }}/front-config.{{ auth_mode }}.js"
+        "{{ out_dir }}/docker-api-config.{{ auth_mode }}.yml"
+      changed_when: false
+
+    - name: Read back the rendered frontend config
+      slurp:
+        src: "{{ out_dir }}/front-config.{{ auth_mode }}.js"
+      register: rendered_front_config
+
+    # The sign-in page offers a button for every provider the config names: CAS whenever
+    # cas.login_url is set, one per entry in oidc_idps. A config naming both puts a login
+    # path on screen that the deployed mode cannot serve - shipping the CAS block in oidc
+    # mode sent browsers to CAS, which answered "Application Not Authorized to Use CAS".
+    # So each mode must name its own provider and only its own.
+    - name: Assert the frontend config offers exactly the deployed provider
+      vars:
+        front_config: "{{ rendered_front_config.content | b64decode }}"
+      assert:
+        that:
+          - ("cas:" in front_config) == (auth_mode != 'oidc')
+          - ("oidc_authority:" in front_config) == (auth_mode == 'oidc')
+        fail_msg: >-
+          front-config.js in auth_mode={{ auth_mode }} names the wrong providers:
+          cas block {{ 'present' if 'cas:' in front_config else 'absent' }},
+          oidc block {{ 'present' if 'oidc_authority:' in front_config else 'absent' }}
+        success_msg: "front-config.js in auth_mode={{ auth_mode }} names only its own provider"
+
+    # Without this key the front's course list polls the back with no pause (about 250 requests
+    # per second per open page, measured), so the rendered config must carry a positive value.
+    - name: Assert the frontend config sets a polling interval
+      vars:
+        front_config: "{{ rendered_front_config.content | b64decode }}"
+      assert:
+        that:
+          - front_config is search('polling_interval_in_milliseconds:\s*[1-9][0-9]*,')
+        fail_msg: "front-config.js in auth_mode={{ auth_mode }} has no positive polling_interval_in_milliseconds"
+        success_msg: "front-config.js in auth_mode={{ auth_mode }} sets polling_interval_in_milliseconds"
+
+    - name: Render the CAS service registration
+      template:
+        src: "{{ playbook_dir }}/../playbooks/templates/cas_service_loginAccept.json.j2"
+        dest: "{{ out_dir }}/cas_service_loginAccept.{{ auth_mode }}.json"
+      vars:
+        service_id: 10000001
+        service_name: render-check
+
+    - name: Read back the rendered CAS service registration
+      slurp:
+        src: "{{ out_dir }}/cas_service_loginAccept.{{ auth_mode }}.json"
+      register: rendered_cas_service
+
+    # CAS matches the whole service URL, query string included, and the front end always
+    # sends one: sign-in builds service=<front>/loginAccept?redirectTo=<path>. A pattern
+    # anchored straight after /loginAccept passed the REST smoke test, which sends no query,
+    # and rejected every browser login. The port alternative is exercised too, because the
+    # pattern offers one and nothing else covers it.
+    #
+    # The negative cases are the point of the rest. A foreign host proves the pattern is
+    # anchored at all; the lookalike replaces a dot with another character and proves the
+    # host is regex-escaped, because an unescaped dot matches anything and would let a
+    # host someone else can register collect service tickets for this platform.
+    - name: Assert the CAS service pattern accepts what the browser actually sends
+      vars:
+        cas_pattern: "{{ (rendered_cas_service.content | b64decode | from_json).serviceId }}"
+        browser_service: "https://{{ monolith_fqdn }}/loginAccept?redirectTo=%2Fshell"
+        api_service: "https://{{ monolith_fqdn }}/loginAccept"
+        ported_service: "https://{{ monolith_fqdn }}:8443/loginAccept?redirectTo=%2Fshell"
+        foreign_service: "https://attacker.example.org/loginAccept"
+        lookalike_service: "https://{{ monolith_fqdn | replace('.', 'X', 1) }}/loginAccept?redirectTo=%2Fshell"
+      assert:
+        that:
+          - browser_service is match(cas_pattern)
+          - api_service is match(cas_pattern)
+          - ported_service is match(cas_pattern)
+          - not (foreign_service is match(cas_pattern))
+          - not (lookalike_service is match(cas_pattern))
+        fail_msg: >-
+          CAS serviceId {{ cas_pattern }} is wrong: it must match {{ browser_service }},
+          {{ api_service }} and {{ ported_service }}, and must reject {{ foreign_service }}
+          and the lookalike host {{ lookalike_service }}
+        success_msg: >-
+          CAS serviceId accepts the browser, REST and ported service URLs, and rejects
+          foreign and lookalike hosts

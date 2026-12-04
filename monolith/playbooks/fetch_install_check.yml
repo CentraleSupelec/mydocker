@@ -1,0 +1,37 @@
+---
+- name: Archive and fetch /tmp/install_check to controller
+  hosts: mydocker
+  become: true
+  tasks:
+    - name: Look for a certificate renewal failure log
+      # Absent is the normal case and not an error. Everything else is: a copy that
+      # fails on permissions or a full disk must not be swallowed, or the archive
+      # quietly ships without the one record that explains the problem, and the claim
+      # that `make diagnose` collects it stops being true.
+      ansible.builtin.stat:
+        path: "{{ lego_root }}/renewal-failures.log"
+      register: renewal_failure_log
+
+    - name: Collect the certificate renewal failure log
+      # Renewal runs unattended and nobody reads a timer's journal, so the record of
+      # failed attempts has to reach whoever is asked for help. /tmp is cleared on
+      # reboot, which is why the log lives under {{ lego_root }} and is copied in here
+      # rather than written there in the first place.
+      ansible.builtin.copy:
+        src: "{{ lego_root }}/renewal-failures.log"
+        dest: /tmp/install_check/renewal-failures.log
+        remote_src: true
+        mode: "0644"
+      when: renewal_failure_log.stat.exists
+
+    - name: Create tarball of install_check
+      archive:
+        path: /tmp/install_check
+        dest: /tmp/install_check.tgz
+        format: gz
+
+    - name: Fetch install_check tarball to controller artifacts dir
+      fetch:
+        src: /tmp/install_check.tgz
+        dest: "{{ playbook_dir }}/../artifacts/install_check.tgz"
+        flat: yes

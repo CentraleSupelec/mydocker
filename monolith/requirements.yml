@@ -1,0 +1,16 @@
+collections:
+  - name: centralesupelec.mydocker
+    source: https://github.com/CentraleSupelec/mydocker-ansible-collection
+    type: git
+    # Carries the volume-plugin tasks this repo includes instead of reimplementing:
+    # in-place upgrade, enable --timeout, 1.4.0 variable seeding, the opt-in FS
+    # backing-store guard (0.34.3) and a probe that no longer reports a missing plugin
+    # as a red "fatal ... ignoring" block on first install (0.34.4). Do not drop below
+    # 0.34.3 while deploy_mydocker_stack.yml uses tasks_from: local_volume_plugin.
+    version: "0.34.4"
+  # provides community.general.ufw (host firewall) and other general modules
+  - name: community.general
+    version: ">=8.0.0"
+  # provides community.docker.docker_image_build for the Kaniko auth-wrapper build
+  - name: community.docker
+    version: ">=3.4.0"

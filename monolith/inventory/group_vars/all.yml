@@ -1,0 +1,282 @@
+---
+# Every variable for the monolith deployment, grouped by feature.
+#
+# This is the ONLY variable file. The former inventory/group_vars/mydocker.yml and
+# inventory/host_vars/mydocker-monolith.yml were merged in here on purpose: the
+# 'mydocker' group overrides 'all', so a placeholder in the group file silently
+# shadowed a real value in this one. That cost two live defects (an empty registry
+# username, and a back_admin_username matching no CAS user so the promote SQL
+# reported UPDATE 0 forever). One file, no precedence to reason about.
+#
+# Inventory-adjacent, so these auto-load at INVENTORY precedence and can still be
+# overridden from .env via scripts/run_ansible.sh (-e overrides) or on the CLI.
+# Do NOT reintroduce play-level vars_files for these: that has HIGHER precedence
+# than inventory and silently overrode operator customisation.
+
+# --- Host facts -------------------------------------------------------------
+# Site address and domain come from .env (see .env.example); VM_IP and BASE_DOMAIN
+# are deliberately not hardcoded. The defaults fail fast if unset.
+public_ip: "{{ lookup('env', 'VM_IP') | default('CHANGEME_VM_IP', true) }}"
+fqdn: "{{ instance_name }}.{{ base_domain }}"
+ssh_user: "{{ lookup('env', 'ANSIBLE_USER') | default('ubuntu', true) }}"
+
+# --- Site identity and service hostnames ------------------------------------
+# instance_name is the deployment's DNS prefix; base_domain is the bare registrable
+# zone. Every service hostname is {{ instance_name }}-<svc>.{{ base_domain }}.
+# Override via .env (INSTANCE_NAME / BASE_DOMAIN). Do NOT fold the instance name
+# into base_domain: it double-prepends the prefix
+# (e.g. mydocker-monolith-run.mydocker-monolith.<zone>).
+base_domain: "example.org"
+instance_name: "mydocker-monolith"
+monolith_hostname: "{{ instance_name }}-run"
+monolith_fqdn: "{{ monolith_hostname }}.{{ base_domain }}"
+run_domain: "{{ monolith_hostname }}.{{ base_domain }}"
+cas_domain: "{{ instance_name }}-cas.{{ base_domain }}"
+keycloak_domain: "{{ instance_name }}-keycloak.{{ base_domain }}"
+harbor_domain: "{{ instance_name }}-harbor.{{ base_domain }}"
+
+# --- Docker and swarm -------------------------------------------------------
+docker_version: "24.0"
+# Set to true to enable features only relevant for development on macOS
+# (e.g. bind mounts with relative paths).
+darwin: false
+swarm_init_advertise_addr: "{{ ansible_host }}"
+# single-host mode ensures the manager also schedules containers
+monolithic: true
+
+# --- Database ---------------------------------------------------------------
+postgres_password: "mydockerpass"
+postgres_db: "mydocker"
+
+# --- Service ports ----------------------------------------------------------
+harbor_http_port: 2080
+harbor_https_port: 2443
+cas_http_port: 3080
+cas_https_port: 3443
+keycloak_http_port: 8080
+keycloak_https_port: 8443
+
+# --- Certificates and TLS ---------------------------------------------------
+certificate_path: "/certs/secret/cert"
+caddy_cert_file_source_path: "/etc/ssl/mydocker-run/fullchain.pem"
+caddy_privkey_file_source_path: "/etc/ssl/mydocker-run/privkey.pem"
+# LE http-01 hybrid CUT OVER live 2026-07-05: run/cas/keycloak on real Let's Encrypt
+# certs (http-01), registry + labs on the self-signed *.run wildcard. Requires inbound
+# port 80 + public DNS for the static hostnames. To revert to self-signed:
+# use_letsencrypt: false (re-run deploy_certificates.yml + stack; the SAN-symmetric
+# guard regenerates the full self-signed cert).
+use_letsencrypt: true
+letsencrypt_staging: false
+# Deliberately EMPTY. Set LETSENCRYPT_EMAIL in your .env (run_ansible.sh injects it).
+# Shipping a real address here put one person's email on every deployment that never
+# changed it. Left blank, the preflight assert in deploy_mydocker_stack.yml fails with
+# a clear message instead of quietly using a stranger's contact address.
+letsencrypt_email: ""
+letsencrypt_ca_staging: "https://acme-staging-v02.api.letsencrypt.org/directory"
+letsencrypt_ca_prod: "https://acme-v02.api.letsencrypt.org/directory"
+# Host path for Caddy's /data (issued certificates + the ACME account key). Persisting
+# this is what stops every task recreation from re-issuing against the 5-duplicates-per-
+# week limit; before it existed, the store lived in the container's writable layer and a
+# redeploy on 2026-08-25 burned real prod issuances. Deliberately NOT in the destroy
+# script's HOST_DATA_DIRS, so a wipe keeps the certs; delete it by hand for a genuine
+# cold-start issuance test (do that on letsencrypt_staging: true).
+caddy_data_path: "/data/caddy"
+
+# ACME over the nip.io delegation (playbooks/certificates.yml). The wildcard is validated
+# by a throwaway CoreDNS responder on this host; see that playbook's header for why.
+# letsencrypt_email, letsencrypt_staging and the two CA URLs above are reused, not
+# duplicated. State is kept per CA so a staging certificate can never be mistaken for a
+# trusted one.
+lego_version: "v5.4.1"
+lego_root: "/var/lib/lego"
+# Can this deployment hold a real certificate obtained here? Derived, and defined once:
+# certificates.yml decides whether to run from it, and deploy_certificates.yml decides from
+# the same expression whether lego still owns certificate_path. The two used to answer that
+# question separately, which is how a self-signed regeneration could land on top of a live
+# Let's Encrypt wildcard.
+acme_eligible: >-
+  {{ (base_domain is search('\.nip\.io$') or base_domain is search('\.sslip\.io$'))
+     and (use_letsencrypt | bool) }}
+# The install sequence runs certificates.yml on every install and sets this true, so a
+# campus-domain or offline deployment skips ACME with a message instead of failing at the
+# last step. Left false for a direct run (`make renew`), where a deployment that has no
+# ACME path must say so loudly rather than report success and change nothing.
+certificates_optional: false
+# Run the staging issuance automatically when a production one is asked for and neither
+# certificate exists yet. The staging run is what makes the first production issuance safe;
+# an unattended install cannot be asked to do it by hand. Set false to go back to refusing
+# production until someone has run staging deliberately.
+letsencrypt_auto_staging: true
+acme_responder_image: "coredns/coredns:1.14.7"
+acme_responder_name: "mydocker-acme-dns"
+acme_zones_dir: "/etc/coredns"
+
+# --- Authentication: CAS ----------------------------------------------------
+# Shipped default is Keycloak/OIDC. The CAS service below is still deployed and stays
+# reachable for one release, so setting auth_mode back to "cas" is a one-key rollback.
+auth_mode: "oidc"
+cas_image: "apereo/cas:7.0.1"
+cas_api_url: ""
+cas_admin_username: "casadmin"
+cas_admin_password: "Mellon"
+cas_accept_users: "cassuser::Mellon"   # legacy single-user default; superseded by cas_users
+# CAS user list. Rendered into CAS_AUTHN_ACCEPT_USERS as a comma-separated
+# "username::password" list (CAS core accept handler). The on-disk file/CSV store
+# needs module cas-server-support-generic, which is not bundled in the apereo/cas
+# image - see docs/technical/CAS_USERS_AND_LOGIN_ROUTING.md. Add users here. Credentials are
+# plaintext and visible in `docker service inspect` - fine for the monolith/test
+# host, not for production. cassuser::Mellon is kept so the SSO smoke test (logs in
+# as cassuser/Mellon) keeps passing - drop it once real users exist.
+cas_users:
+  - "cassuser::Mellon"
+  - "casstudent::Mellon"
+  - "casteacher::Mellon"
+  - "casadmin::Mellon"
+
+# --- Authentication: Keycloak (default) -------------------------------------
+# Ships enabled because auth_mode is "oidc". Turning this off without also setting
+# auth_mode back to "cas" leaves the platform with no identity provider.
+enable_keycloak: true
+keycloak_api_base: ""
+# Pinned here rather than defaulted inside the playbook. It used to be written there as
+# `keycloak_image: "{{ keycloak_image | default(...) }}"`, a variable defined in terms of
+# itself, which ansible-core 2.21 rejects outright: the Keycloak deploy could not run at all.
+keycloak_image: "quay.io/keycloak/keycloak:21.1.1"
+keycloak_admin_user: "admin"
+keycloak_admin_password: "{{ lookup('env', 'KEYCLOAK_ADMIN_PASSWORD') | default('changeme', true) }}"
+# Only ever reaches the keycloak-db container and Keycloak's datasource, neither of which is
+# published; still per-installation rather than shipped, like every other password here.
+keycloak_db_password: "{{ lookup('env', 'KEYCLOAK_DB_PASSWORD') | default('keycloakpass', true) }}"
+keycloak_realm: "master"
+# The realm the platform logs in to. `keycloak_realm` above stays "master" on purpose: it is
+# the realm the admin account lives in, which is what prime_cas_keycloak_back.yml means by it.
+keycloak_app_realm: "mydocker"
+# Matches oidc_client_id in front-config.js.j2, and the backend's oidc.audience: the backend
+# checks the token's `azp` claim, which Keycloak fills with the requesting client's id.
+keycloak_client_id: "mydocker"
+# The backend reads realm_access.roles and promotes a holder of this role to teacher.
+keycloak_teacher_role: "teacher"
+# Emails are not optional: the backend creates its user row from the token's `email` claim and
+# the column is unique. A fixed domain rather than base_domain, which changes with the VM
+# address under nip.io and would rewrite every address on a move.
+keycloak_user_email_domain: "mydocker.local"
+# Realm users. Owned by deploy_keycloak.yml and reapplied with state: present on every run;
+# never edited in the admin console, or an address change becomes unrecoverable. Mirrors
+# cas_users so the same accounts work in either auth mode. Passwords are plaintext here, as
+# everywhere else in this file: fine for the monolith test host, not for production.
+#
+# Per entry: username and password are required; teacher (default false) grants the role and
+# removing it takes the role back; enabled (default true) shuts an account off without
+# deleting it; email, first_name and last_name are derived from the username when absent.
+keycloak_users:
+  - username: "cassuser"
+    password: "Mellon"
+  - username: "casstudent"
+    password: "Mellon"
+  - username: "casteacher"
+    password: "Mellon"
+    teacher: true
+  - username: "casadmin"
+    password: "Mellon"
+    teacher: true
+
+# --- Backend admin ----------------------------------------------------------
+# MUST be an account that exists in cas_users above: the backend only creates a user
+# row on a successful CAS login, so a username CAS does not know can never be promoted.
+# "admin" shipped here previously and matched no CAS user, so the promote SQL reported
+# UPDATE 0 forever.
+back_admin_username: "casadmin"
+back_admin_password: "Mellon"
+
+# --- Priming control flags --------------------------------------------------
+# Enable for a fresh bootstrap. Harbor is OPT-IN and disabled in the default monolith
+# (registry:2 is the shipped registry). These stayed true against the
+# harbor.example.local placeholder below, so prime_harbor_and_caddy.yml hard-failed on
+# name resolution for every default install. Turn them on only alongside a real
+# harbor_* address.
+create_harbor_project: false
+create_harbor_robot: false
+create_harbor_admin: false
+create_cas_admin: true
+create_back_admin: true
+# How the backend admin row gets created before it can be promoted. The backend has no API to
+# create a user, so priming logs the account in for real, and which login is available depends
+# on auth_mode. Both default off in the other mode rather than failing noisily on an install
+# that is working correctly. Set one explicitly only to test the path that is not in use.
+provision_back_admin_via_cas: "{{ auth_mode == 'cas' }}"
+provision_back_admin_via_oidc: "{{ auth_mode == 'oidc' }}"
+caddy_copy_to_certificate_path: true
+persist_robot_token: true
+
+# --- Private registry (registry:2) ------------------------------------------
+# Used to generate the registry htpasswd and wired into docker-api
+# RegistryCredentials for Kaniko push. See docs/technical/REGISTRY_AND_TLS.md.
+registry_username: "mydocker"
+registry_password: "mydockerregistry"   # plaintext, monolith/test only
+registry_credentials:
+  - Address: "registry.{{ run_domain }}"
+    Username: "{{ registry_username }}"
+    Password: "{{ registry_password }}"
+
+# --- Harbor (opt-in alternative registry) -----------------------------------
+registry_address: "harbor.example.local"
+harbor_admin_user: "admin"
+harbor_admin_password: "changeme"
+harbor_project_name: "mydocker"
+robot_name: "robot-mydocker-monolith"
+
+# --- Image build (Kaniko) ---------------------------------------------------
+# build_image points docker-api's BuildImage at the auth-aware wrapper built by the
+# build_kaniko_image role (bakes /kaniko/.docker/config.json for the run registry).
+# Without it, BuildImage defaults to plain gcr.io kaniko and registry push 401s.
+build_image: "kaniko-executor-my-docker-ca"
+
+# --- Source for locally built images ----------------------------------------
+mydocker_repo_url: "https://github.com/centralesupelec/mydocker.git"
+mydocker_branch: "main"
+# The exact version of MyDocker to install. Leave it alone unless you are deliberately
+# moving to a newer one; empty means "whatever is newest today", which can differ between
+# two installs. See docs/technical/RUNNING_THE_PLAYBOOKS.md.
+mydocker_commit: "1d91115cd0ce8bfa80b2025e278363a3593e1667"
+
+# docker-api log level. Anything log.ParseLevel accepts: trace, debug, info, warn, error.
+# An unset or misspelled value is not neutral, it silently becomes warn.
+docker_api_log_level: "info"
+
+# --- Component versions and images ------------------------------------------
+# These three are IMAGE TAGS, not source refs. The stack builds back, front and docker-api
+# from the checkout above and tags the result with the number written here, so a host on a
+# floating `main` runs whatever main holds under a number that may be several releases
+# behind. Read mydocker_commit, never these, when you need to know what code is running.
+back_version: "2.32.4"
+front_version: "2.28.16"
+docker_api_version: "2.18.15"
+caddy_version: "2.9.2-alpine"
+caddy_image: "lucaslorentz/caddy-docker-proxy:2.9.2-alpine"
+harbor_core_version: "latest"      # opt-in (ENABLE_HARBOR) - suggested pin: 2.6.0
+keycloak_version: "latest"         # on by default (ENABLE_KEYCLOAK) - suggested pin: 21.x
+
+# --- Volume plugin ----------------------------------------------------------
+# Pinned, not "latest": this resolves to Docker Hub centralesupelec/mydockervolume,
+# whose "latest" tag still points at the image published on 2023-02-20. v1.4.0 was
+# pushed to Hub on 2026-08-31 and is the current release. Hub "latest" is
+# deliberately left stale, so never rely on it here.
+mydockervolume_version: "v1.4.0"   # always used (FS volume driver)
+# No log-level variable here on purpose: the collection's fs volume-plugin tasks install
+# with LOG_LEVEL=warning (debug floods the docker journal, dockerd forwards plugin stderr
+# into it). A variable this repo defines but nothing reads is the same trap that made
+# docker_swarm_volume_backend look configurable when it was not.
+# dockerd's HTTP client timeout for every volume driver call, applied at enable time and
+# surviving daemon restarts. Under the 30s default, 33 of 100 concurrent creates failed on
+# preprod while the volumes were in fact created.
+mydockervolume_enable_timeout: 120
+# Opt-in guard, empty = off (1.3.x behaviour). Set to a filename, e.g.
+# ".mydocker-store-ready", to make the plugin refuse Create/Mount unless that marker is
+# readable under its root. Rehearsed on VD test 2026-08-31 where the root is an NFS export;
+# on the monolith the root is local disk, so the failure mode it guards against is rarer.
+mydockervolume_fs_ready_marker: ""
+
+# --- Variables passed into docker-compose / stack ---------------------------
+env:
+  PROXY_CERT_PATH: "{{ certificate_path }}"
+  VOLUME_DRIVER_MODE: "FS"

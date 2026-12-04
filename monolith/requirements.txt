@@ -1,0 +1,3 @@
+ansible-core>=2.15
+jinja2
+netaddr

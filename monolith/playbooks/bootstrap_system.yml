@@ -1,0 +1,227 @@
+---
+- name: bootstrap the host system
+  hosts: mydocker
+  become: true
+  tasks:
+    # First task of the first play `make install` runs, so the run fails in its first minute.
+    # The same check sits at the head of deploy_mydocker_stack.yml for runs that start there.
+    - name: refuse staging certificates under OIDC
+      ansible.builtin.fail:
+        msg: >-
+          letsencrypt_staging is true while auth_mode is oidc. The backend does not trust
+          staging certificates and will not start. Set LETSENCRYPT_STAGING=false in .env.
+      when:
+        - use_letsencrypt | default(true) | bool
+        - letsencrypt_staging | default(false) | bool
+        - auth_mode | default('oidc') == 'oidc'
+
+    - name: ensure apt cache is up to date
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: install essential packages
+      apt:
+        name:
+          - python3
+          - python3-venv
+          - python3-pip
+          - software-properties-common
+          - git
+          - openjdk-17-jdk
+          - nodejs
+          - npm
+          - golang-go
+          - librados-dev
+          - librbd-dev
+          - libcephfs-dev
+        state: present
+
+    - name: create mydocker unix user
+      user:
+        name: "{{ docker_user }}"
+        uid: 10000
+        shell: /bin/bash
+        create_home: yes
+        state: present
+
+    - name: locate repository SSH public key candidates on controller
+      vars:
+        key_candidates:
+          - "{{ playbook_dir }}/../assets/debian_id_rsa.pub"
+          - "{{ playbook_dir }}/../assets/id_rsa.pub"
+          - "{{ playbook_dir }}/../assets/debian_autogen.pub"
+          - "{{ playbook_dir }}/../assets/id_rsa.pub"
+          - "{{ playbook_dir }}/../assets/ssh/id_rsa.pub"
+          - "{{ playbook_dir }}/../assets/ssh/debian.pub"
+          - "{{ playbook_dir }}/../assets/authorized_keys"
+          - "{{ playbook_dir }}/assets/debian_id_rsa.pub"
+          - "{{ playbook_dir }}/assets/id_rsa.pub"
+          - "{{ playbook_dir }}/assets/ssh/id_rsa.pub"
+          - "{{ playbook_dir }}/assets/ssh/debian.pub"
+          - "{{ playbook_dir }}/assets/authorized_keys"
+      stat:
+        path: "{{ item }}"
+      register: repo_ssh_key_stats
+      delegate_to: localhost
+      become: false
+      loop: "{{ key_candidates }}"
+
+    - name: set `ssh_key_src` to first existing repo key
+      set_fact:
+        ssh_key_src: "{{ item.stat.path }}"
+      when: item.stat.exists
+      loop: "{{ repo_ssh_key_stats.results }}"
+      delegate_to: localhost
+      become: false
+
+    - name: set candidate remote users list
+      set_fact:
+        candidate_users: ["{{ docker_user }}", "debian", "ubuntu"]
+
+    - name: check for existing home directories for candidate users
+      stat:
+        path: "/home/{{ item }}"
+      loop: "{{ candidate_users }}"
+      register: home_stats
+
+    - name: create .ssh dir for candidate users (first found)
+      file:
+        path: "/home/{{ item.item }}/.ssh"
+        state: directory
+        owner: "{{ item.item }}"
+        group: "{{ item.item }}"
+        mode: '0700'
+      loop: "{{ home_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: hostvars['localhost'].ssh_key_src is defined and item.stat.exists and (ssh_key_target_user is not defined)
+
+    - name: copy repo public key into authorized_keys for candidate users (first found)
+      copy:
+        src: "{{ ssh_key_src }}"
+        dest: "/home/{{ item.item }}/.ssh/authorized_keys"
+        owner: "{{ item.item }}"
+        group: "{{ item.item }}"
+        mode: '0600'
+      loop: "{{ home_stats.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: hostvars['localhost'].ssh_key_src is defined and item.stat.exists and (ssh_key_target_user is not defined)
+
+    - name: set `ssh_key_target_user` fact for first successful install
+      set_fact:
+        ssh_key_target_user: "{{ item.item }}"
+      loop: "{{ home_stats.results }}"
+      when: hostvars['localhost'].ssh_key_src is defined and item.stat.exists and (ssh_key_target_user is not defined)
+
+    - name: install SSH public key for mydocker user (optional)
+      authorized_key:
+        user: "{{ docker_user }}"
+        key: "{{ lookup('file', ssh_public_key) }}"
+      when: ssh_public_key is defined
+
+    - name: locate repository SSH private key candidates on controller
+      vars:
+        key_priv_candidates:
+          - "{{ playbook_dir }}/../assets/id_rsa"
+          - "{{ playbook_dir }}/../assets/debian_autogen"
+          - "{{ playbook_dir }}/../assets/debian_autogen.pem"
+          - "{{ playbook_dir }}/assets/id_rsa"
+          - "{{ playbook_dir }}/assets/debian_autogen"
+          - "{{ playbook_dir }}/assets/debian_autogen.pem"
+      stat:
+        path: "{{ item }}"
+      register: repo_ssh_priv_stats
+      delegate_to: localhost
+      become: false
+      loop: "{{ key_priv_candidates }}"
+
+    - name: set `ssh_private_src` to first existing repo private key
+      set_fact:
+        ssh_private_src: "{{ item.stat.path }}"
+      when: item.stat.exists
+      loop: "{{ repo_ssh_priv_stats.results }}"
+      delegate_to: localhost
+      become: false
+
+    - name: test SSH auth to host using repo private key (controller)
+      shell: |
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=no -i "{{ ssh_private_src }}" -o ConnectTimeout=5 debian@{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }} 'echo OK'
+      register: ssh_key_check
+      failed_when: false
+      changed_when: false
+      delegate_to: localhost
+      become: false
+      when: ssh_private_src is defined
+
+    - name: set `ssh_key_working` fact
+      # Every field is defaulted because the probe above is SKIPPED whenever no private
+      # key was found under assets/ - which is the normal state of a fresh clone, since
+      # assets/id_rsa* is git-ignored. A skipped task registers as
+      # {changed: false, skipped: true, skip_reason: ...} with no `rc` and no `stdout`,
+      # so reading either one unguarded raised "'dict object' has no attribute 'rc'"
+      # and killed the first play of the install. Confirmed on ansible-core 2.21.3.
+      set_fact:
+        ssh_key_working: "{{ (ssh_key_check.rc | default(1)) == 0 and 'OK' in (ssh_key_check.stdout | default('')) }}"
+      delegate_to: localhost
+      become: false
+
+    - name: disable password authentication for SSH
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^PasswordAuthentication'
+        line: 'PasswordAuthentication no'
+        state: present
+      notify: restart ssh
+      when: hostvars['localhost'].ssh_key_working | default(false)
+
+    # Host firewall: default-deny inbound, allow only management SSH + HTTP/HTTPS.
+    # SSH is allowed BEFORE `enable` to avoid locking ourselves out of the remote host.
+    #
+    # CAVEAT: Docker inserts its own iptables rules (DOCKER chain) that are evaluated
+    # BEFORE UFW, so container ports published by Docker — notably the student-lab range
+    # 10100-15000 — are NOT filtered by UFW. Constraining those is a separate hardening
+    # item (DOCKER-USER chain rules / swarm-level scoping; see REMAINING_WORK_POST_GATES
+    # §B1). This task secures host-level (non-Docker) exposure only.
+    - name: configure host firewall (UFW)
+      become: true
+      block:
+        - name: ensure ufw is installed
+          apt:
+            name: ufw
+            state: present
+            update_cache: true
+
+        - name: allow management SSH before enabling (prevents lockout)
+          community.general.ufw:
+            rule: allow
+            port: "{{ ansible_port | default(22) }}"
+            proto: tcp
+
+        - name: allow HTTP/HTTPS
+          community.general.ufw:
+            rule: allow
+            port: "{{ item }}"
+            proto: tcp
+          loop:
+            - "80"
+            - "443"
+
+        - name: default deny incoming, allow outgoing
+          community.general.ufw:
+            direction: "{{ item.dir }}"
+            policy: "{{ item.policy }}"
+          loop:
+            - { dir: incoming, policy: deny }
+            - { dir: outgoing, policy: allow }
+
+        - name: enable UFW
+          community.general.ufw:
+            state: enabled
+
+  handlers:
+    - name: restart ssh
+      service:
+        name: ssh
+        state: restarted
