@@ -85,7 +85,13 @@ public class CourseController {
                         r -> (Long) r[0],
                         r -> ((Long) r[1]).intValue()));
 
-        List<String> computedFields = List.of("numberOfConnectedUsers", "numberOfRecentUsers");
+        Map<Long, Long> usersByCourseId = userCourseRepository.countUsersByCourse()
+                .stream()
+                .collect(Collectors.toMap(
+                        r -> (Long) r[0],
+                        r -> (Long) r[1]));
+
+        List<String> computedFields = List.of("numberOfConnectedUsers", "numberOfRecentUsers", "numberOfUsers");
 
         boolean sortByComputedField = pageable.getSort().stream()
             .anyMatch(order -> computedFields.contains(order.getProperty()));
@@ -98,7 +104,8 @@ public class CourseController {
                     .map(course -> {
                         int connectedCount = connectedUsersByCourseIdMap.getOrDefault(course.getId().toString(), 0);
                         int recentUsers = recentUsersByCourseId.getOrDefault(course.getId(), 0);
-                        return adminCourseMapper.convertToDto(course, connectedCount, recentUsers);
+                        long users = usersByCourseId.getOrDefault(course.getId(), 0L);
+                        return adminCourseMapper.convertToDto(course, connectedCount, recentUsers, users);
                     })
                     .sorted((dto1, dto2) -> {
                         for (Sort.Order order : pageable.getSort()) {
@@ -108,10 +115,11 @@ public class CourseController {
                                     Method getter = AdminCourseDto.class.getMethod(
                                             "get" + property.substring(0, 1).toUpperCase() + property.substring(1)
                                     );
-                                    Integer value1 = (Integer) getter.invoke(dto1);
-                                    Integer value2 = (Integer) getter.invoke(dto2);
+                                    // numberOfUsers is a Long, the other computed fields are Integers
+                                    Number value1 = (Number) getter.invoke(dto1);
+                                    Number value2 = (Number) getter.invoke(dto2);
 
-                                    int cmp = Integer.compare(value1, value2);
+                                    int cmp = Long.compare(value1.longValue(), value2.longValue());
                                     if (cmp != 0) {
                                         return order.getDirection() == Sort.Direction.ASC ? cmp : -cmp;
                                     }
@@ -135,7 +143,8 @@ public class CourseController {
                 .map(course -> {
                     int connectedCount = connectedUsersByCourseIdMap.getOrDefault(course.getId().toString(), 0);
                     int recentUsers = recentUsersByCourseId.getOrDefault(course.getId(), 0);
-                    return adminCourseMapper.convertToDto(course, connectedCount, recentUsers);
+                    long users = usersByCourseId.getOrDefault(course.getId(), 0L);
+                    return adminCourseMapper.convertToDto(course, connectedCount, recentUsers, users);
                 });
     }
 

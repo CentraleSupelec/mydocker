@@ -7,7 +7,6 @@ import jakarta.persistence.*;
 import jakarta.validation.constraints.NotBlank;
 import lombok.ToString;
 
-import java.time.Instant;
 import java.util.*;
 
 @Entity
@@ -39,13 +38,6 @@ public class User {
     private String lastname;
 
     private Boolean enabled = true;
-
-    /**
-     * Tokens of this account issued at or before this instant are refused. Null when the account
-     * never signed out.
-     */
-    @Column(name = "tokens_valid_after")
-    private Instant tokensValidAfter;
 
     public Set<UserCourse> getUserCourses() {
         return userCourses;

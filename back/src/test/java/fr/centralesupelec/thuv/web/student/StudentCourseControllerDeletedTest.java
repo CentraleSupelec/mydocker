@@ -98,7 +98,7 @@ class StudentCourseControllerDeletedTest {
 
         assertEquals(410, statusOf(() -> controller.joinCourse(deleted, principal)));
         verify(userRepository, never()).save(any());
-        verify(courseRepository, never()).incrementNumberOfUsers(any());
+        verifyNoInteractions(courseRepository);
         verify(user, never()).addCourse(any());
 
         assertEquals(410, statusOf(() -> controller.isGpu(deleted)));

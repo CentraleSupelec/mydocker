@@ -177,8 +177,6 @@ public class SecurityConfig {
         configuration.addAllowedOrigin("*");
         configuration.addAllowedHeader("*");
         configuration.addAllowedMethod("*");
-        // A front on another origin cannot read a custom response header unless it is exposed
-        configuration.addExposedHeader(JwtAuthenticationFilter.REFRESHED_TOKEN_HEADER);
         final UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", configuration);
         return source;

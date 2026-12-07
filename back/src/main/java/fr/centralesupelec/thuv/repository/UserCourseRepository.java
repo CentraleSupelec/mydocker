@@ -25,4 +25,11 @@ public interface UserCourseRepository extends JpaRepository<UserCourse, Long> {
     """)
     List<Object[]> countRecentUsersByCourse(@Param("dateLimit") LocalDateTime dateLimit);
 
+    @Query("""
+        SELECT uc.course.id, COUNT(uc)
+        FROM UserCourse uc
+        GROUP BY uc.course.id
+    """)
+    List<Object[]> countUsersByCourse();
+
 }
