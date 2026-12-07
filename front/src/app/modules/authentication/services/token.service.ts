@@ -88,6 +88,43 @@ export class TokenService {
       );
   }
 
+  // Keeps the fresh token the server sent back on an authenticated call (X-Refreshed-Token), so the
+  // next call extends the session. Unlike loadToken, it neither reloads the roles (that call would
+  // come back here) nor signs out on a bad value: it only replaces a held token of the same account
+  // by one that expires later, so a late or out-of-order answer is ignored.
+  // The fresh token stays in memory only: local storage keeps what the sign-in wrote, so another tab
+  // never writes back a session the user signed out of. A reload starts again from the stored token.
+  renewToken(encodedToken: string | null | undefined): void {
+    const heldToken = this.token;
+    if (heldToken === null || !encodedToken) {
+      return;
+    }
+
+    let decodedToken;
+    try {
+      decodedToken = this.jwtHelper.decodeToken(encodedToken);
+    } catch (e) {
+      console.warn('cannot decode refreshed jwtToken');
+      return;
+    }
+
+    if (!decodedToken
+      || typeof decodedToken.exp !== 'number'
+      || decodedToken.sub !== heldToken.decodedToken.sub
+      || !(decodedToken.exp > heldToken.decodedToken.exp)) {
+      return;
+    }
+
+    const expirationDate = new Date(0);
+    expirationDate.setUTCSeconds(decodedToken.exp);
+
+    this.token = {
+      encodedToken,
+      decodedToken,
+      expirationDate,
+    };
+  }
+
   private reloadPermissions(): Observable<any> {
     return this.userMeService.getUserMe()
       .pipe(

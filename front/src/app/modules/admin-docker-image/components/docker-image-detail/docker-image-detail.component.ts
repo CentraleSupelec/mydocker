@@ -14,6 +14,8 @@ import { DockerImagePermissionDialogComponent } from "../../../permissions/compo
 import { OpenLogDialogService } from "../../../log-dialog/open-log-dialog.service";
 import { ClusterChoiceDialogReturnData, DockerImageClusterChoiceDialogComponent } from '../docker-image-cluster-choice-dialog/docker-image-cluster-choice-dialog.component';
 import { ICluster } from 'src/app/modules/cluster/interfaces/cluster';
+import { TranslateService } from '@ngx-translate/core';
+import { SnackNotificationService } from "../../../utils/snack-notification/snack-notification.service";
 
 @Component({
   selector: 'app-docker-image-detail',
@@ -48,6 +50,8 @@ export class DockerImageDetailComponent implements OnInit {
     private readonly matDialog: MatDialog,
     private readonly openLogsDialogService: OpenLogDialogService,
     private readonly dialog: MatDialog,
+    private readonly snackNotificationService: SnackNotificationService,
+    private readonly translate: TranslateService,
   ) { }
 
   ngOnInit(): void {
@@ -85,6 +89,22 @@ export class DockerImageDetailComponent implements OnInit {
                 () => this.startPolling()
               )
           }
+        }
+      )
+  }
+
+  stopBuild(element: IDockerImageBuild): void {
+    this.dockerImageApiService.stopDockerImageBuild(<number>this.dockerImage?.id, element.id)
+      .subscribe(
+        () => {
+          this.snackNotificationService.push(this.translate.instant('admin.docker_images.builds.stop_success'), 'success');
+          this.refresh$.next();
+        },
+        error => {
+          // a 409 means the build had already finished: the reload shows its real status
+          this.snackNotificationService.push(this.translate.instant('admin.docker_images.builds.stop_error'), 'error');
+          console.error(error);
+          this.refresh$.next();
         }
       )
   }
