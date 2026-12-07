@@ -27,43 +27,31 @@ public class DockerImageResponseStreamObserver implements StreamObserver<DockerI
     public void onNext(DockerImageResponse dockerImageResponse) {
         try {
             logger.debug("Receive response " + dockerImageResponse.getBuildId());
-            // Read, check and save under the lock a stop also takes, so a stop saved meanwhile is never overwritten.
-            synchronized (DockerImageBuildStatusLock.MONITOR) {
-                applyResponse(dockerImageResponse);
+            Optional<DockerImageBuild> dockerImageBuildOptional = dockerImageBuildRepository
+                    .findById(Long.valueOf(dockerImageResponse.getBuildId()));
+            if (!dockerImageBuildOptional.isPresent()) {
+                logger.error("Cannot find build with id " + dockerImageResponse.getBuildId());
             }
+            DockerImageBuild dockerImageBuild = dockerImageBuildOptional.get();
+            dockerImageBuild
+                    .setStatus(
+                        convertStatus(dockerImageResponse.getStatus())
+                    )
+                    .setImageName(
+                            dockerImageResponse.getName()
+                    )
+                    .setBuildErrors(
+                            dockerImageResponse.getError()
+                    );
+            if (!dockerImageResponse.getLogs().isEmpty()) {
+                dockerImageBuild.setLogs(
+                        dockerImageResponse.getLogs()
+                );
+            }
+            dockerImageBuildRepository.saveAndFlush(dockerImageBuild);
         } catch (Exception e) {
             logger.error("Error while treating response " + e);
         }
-    }
-
-    private void applyResponse(DockerImageResponse dockerImageResponse) {
-        Optional<DockerImageBuild> dockerImageBuildOptional = dockerImageBuildRepository
-                .findById(Long.valueOf(dockerImageResponse.getBuildId()));
-        if (!dockerImageBuildOptional.isPresent()) {
-            logger.error("Cannot find build with id " + dockerImageResponse.getBuildId());
-        }
-        DockerImageBuild dockerImageBuild = dockerImageBuildOptional.get();
-        // A build that is no longer in progress (done, failed or stopped) is final: late answers are ignored.
-        if (dockerImageBuild.getStatus() != BuildStatus.BUILDING) {
-            logger.debug("Ignore response for finished build " + dockerImageResponse.getBuildId());
-            return;
-        }
-        dockerImageBuild
-                .setStatus(
-                    convertStatus(dockerImageResponse.getStatus())
-                )
-                .setImageName(
-                        dockerImageResponse.getName()
-                )
-                .setBuildErrors(
-                        dockerImageResponse.getError()
-                );
-        if (!dockerImageResponse.getLogs().isEmpty()) {
-            dockerImageBuild.setLogs(
-                    dockerImageResponse.getLogs()
-            );
-        }
-        dockerImageBuildRepository.saveAndFlush(dockerImageBuild);
     }
 
     public void onError(Throwable throwable) {

@@ -74,6 +74,7 @@ public class AdminCourseMapper {
                 .setUid(course.getUid())
                 .setRunUid(course.getRunUid())
                 .setVisible(course.getVisible())
+                .setNumberOfUsers(course.getNumberOfUsers())
                 ;
 
         try {
@@ -94,13 +95,11 @@ public class AdminCourseMapper {
     public AdminCourseDto convertToDto(
         Course course,
         int numberOfConnectedUsers,
-        int numberOfRecentUsers,
-        long numberOfUsers
+        int numberOfRecentUsers
     ) {
         AdminCourseDto dto = convertToDto(course);
         dto.setNumberOfConnectedUsers(numberOfConnectedUsers);
         dto.setNumberOfRecentUsers(numberOfRecentUsers);
-        dto.setNumberOfUsers(numberOfUsers);
         return dto;
     }
 }
