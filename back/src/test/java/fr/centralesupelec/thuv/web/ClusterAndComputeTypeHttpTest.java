@@ -309,6 +309,31 @@ class ClusterAndComputeTypeHttpTest {
                 .andExpect(status().isOk());
     }
 
+    // The rule is checked before the request is copied onto the entity: checked after, its count
+    // query flushed the changed row first and the unique key (technical name, cluster) answered 500.
+    @Test
+    void changingATypedComputeTypeToAnEmptyIdentifierInAClusterThatHasOneIs400() throws Exception {
+        User admin = createUser("ROLE_ADMIN");
+        ComputeType typed = new ComputeType();
+        typed.setDisplayName("Typed " + UUID.randomUUID());
+        typed.setTechnicalName("typed-" + UUID.randomUUID());
+        typed.setStorageBackend(StorageBackend.LOCAL);
+        typed.setCluster(cluster);
+        typed = computeTypeRepository.saveAndFlush(typed);
+
+        mockMvc.perform(put("/admin/compute-types/" + typed.getId())
+                        .header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emptyIdBody(cluster.getId())))
+                .andExpect(status().isBadRequest());
+
+        String technicalName = jdbcTemplate.queryForObject(
+                "SELECT technical_name FROM compute_types WHERE id = ?", String.class, typed.getId()
+        );
+        assertThat(technicalName).isEqualTo(typed.getTechnicalName());
+        assertThat(emptyIdCount(cluster.getId())).isEqualTo(1);
+    }
+
     @Test
     void deleteTheComputeTypeWithoutIdentifierSucceeds() throws Exception {
         User admin = createUser("ROLE_ADMIN");
