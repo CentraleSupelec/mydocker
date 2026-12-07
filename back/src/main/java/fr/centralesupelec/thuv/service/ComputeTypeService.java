@@ -3,7 +3,9 @@ package fr.centralesupelec.thuv.service;
 import fr.centralesupelec.thuv.autoscaling.service.InitAutoscalingService;
 import fr.centralesupelec.thuv.dtos.ComputeTypeUpdateDto;
 import fr.centralesupelec.thuv.mappers.ComputeTypeMapper;
+import fr.centralesupelec.thuv.model.Cluster;
 import fr.centralesupelec.thuv.model.ComputeType;
+import fr.centralesupelec.thuv.repository.ClusterRepository;
 import fr.centralesupelec.thuv.repository.ComputeTypeRepository;
 import fr.centralesupelec.thuv.repository.CourseRepository;
 import fr.centralesupelec.thuv.scale_up.repository.OVHRegionWorkerRepository;
@@ -19,11 +21,14 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.Optional;
+
 @Service
 @RequiredArgsConstructor
 public class ComputeTypeService {
     private static final Logger logger = LoggerFactory.getLogger(ComputeTypeService.class);
     private final ComputeTypeRepository computeTypeRepository;
+    private final ClusterRepository clusterRepository;
     private final CourseRepository courseRepository;
     private final OVHRegionWorkerRepository ovhRegionWorkerRepository;
     private final ComputeTypeMapper computeTypeMapper;
@@ -35,8 +40,10 @@ public class ComputeTypeService {
     // Transactional so that a failure after the save (a flush error, for instance) rolls the row back.
     @Transactional
     public ComputeType updateComputeType(ComputeTypeUpdateDto dto, ComputeType computeType) {
+        // Checked on the request before the mapper changes the entity: a query run after that change
+        // flushes the changed row first, and the unique key (technical name, cluster) then answers 500.
+        this.validateAtMostOneEmptyTechnicalName(dto, computeType);
         computeTypeMapper.updateComputeType(dto, computeType);
-        this.validateAtMostOneEmptyTechnicalName(computeType);
         this.computeTypeRepository.saveAndFlush(computeType);
         pushToGoApiAfterCommit(computeType, computeType.getTechnicalName(), "Successfully updated autoscaling config");
         return computeType;
@@ -81,17 +88,26 @@ public class ComputeTypeService {
 
     /**
      * A cluster has at most one compute type without an identifier (empty technical name); types
-     * without a cluster form one group of their own. Run before the save, counting the other rows
-     * only, so a refused type is never stored.
+     * without a cluster form one group of their own. Reads the technical name and cluster the
+     * request will give the type (no cluster in the request keeps the current one, as the mapper
+     * does) and counts the other rows only, so a refused type is never stored. An unknown cluster
+     * id is left to the mapper, which refuses it.
      */
-    private void validateAtMostOneEmptyTechnicalName(ComputeType computeType) {
-        if (!"".equals(computeType.getTechnicalName())) {
+    private void validateAtMostOneEmptyTechnicalName(ComputeTypeUpdateDto dto, ComputeType computeType) {
+        if (!"".equals(dto.getTechnicalName())) {
             return;
         }
+        Cluster cluster = computeType.getCluster();
+        if (dto.getCluster() != null) {
+            Optional<Cluster> requested = clusterRepository.findById(dto.getCluster());
+            if (requested.isEmpty()) {
+                return;
+            }
+            cluster = requested.get();
+        }
         long others = computeType.getId() == null
-                ? computeTypeRepository.countByTechnicalNameAndCluster("", computeType.getCluster())
-                : computeTypeRepository.countByTechnicalNameAndClusterAndIdNot(
-                        "", computeType.getCluster(), computeType.getId());
+                ? computeTypeRepository.countByTechnicalNameAndCluster("", cluster)
+                : computeTypeRepository.countByTechnicalNameAndClusterAndIdNot("", cluster, computeType.getId());
         if (others > 0) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,

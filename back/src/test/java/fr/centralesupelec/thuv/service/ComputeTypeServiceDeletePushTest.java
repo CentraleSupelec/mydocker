@@ -4,6 +4,7 @@ import fr.centralesupelec.thuv.autoscaling.service.InitAutoscalingService;
 import fr.centralesupelec.thuv.mappers.ComputeTypeMapper;
 import fr.centralesupelec.thuv.model.Cluster;
 import fr.centralesupelec.thuv.model.ComputeType;
+import fr.centralesupelec.thuv.repository.ClusterRepository;
 import fr.centralesupelec.thuv.repository.ComputeTypeRepository;
 import fr.centralesupelec.thuv.repository.CourseRepository;
 import fr.centralesupelec.thuv.scale_up.repository.OVHRegionWorkerRepository;
@@ -35,6 +36,7 @@ class ComputeTypeServiceDeletePushTest {
     private final InitAutoscalingService initAutoscalingService = mock(InitAutoscalingService.class);
     private final ComputeTypeService service = new ComputeTypeService(
             computeTypeRepository,
+            mock(ClusterRepository.class),
             courseRepository,
             workerRepository,
             mock(ComputeTypeMapper.class),
