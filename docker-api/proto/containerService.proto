@@ -10,6 +10,7 @@ service containerService {
     rpc saveData(stream SaveDataRequest) returns (stream SaveDataResponse);
     rpc getAdminContainer(stream AdminContainerRequest) returns (stream AdminContainerResponse);
     rpc buildDockerImage(stream DockerImageRequest) returns (stream DockerImageResponse);
+    rpc stopDockerImageBuild(StopDockerImageBuildRequest) returns (StopDockerImageBuildResponse);
     rpc deployInfra(DeployRequest) returns (stream DeployResponse);
     rpc getLogs(LogRequest) returns (LogResponse);
     rpc shutdownContainer(stream ShutdownContainerRequest) returns (stream ShutdownContainerResponse);
@@ -283,6 +284,16 @@ message DockerImageResponse {
     }
     Status status = 4;
     string logs = 5;
+};
+
+message StopDockerImageBuildRequest {
+    string buildId = 1;
+};
+
+message StopDockerImageBuildResponse {
+    string buildId = 1;
+    bool stopped = 2;
+    string error = 3;
 };
 
 message Worker {

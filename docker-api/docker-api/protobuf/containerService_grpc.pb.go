@@ -24,6 +24,7 @@ const (
 	ContainerService_SaveData_FullMethodName                       = "/fr.centralesupelec.gRPC.containerService/saveData"
 	ContainerService_GetAdminContainer_FullMethodName              = "/fr.centralesupelec.gRPC.containerService/getAdminContainer"
 	ContainerService_BuildDockerImage_FullMethodName               = "/fr.centralesupelec.gRPC.containerService/buildDockerImage"
+	ContainerService_StopDockerImageBuild_FullMethodName           = "/fr.centralesupelec.gRPC.containerService/stopDockerImageBuild"
 	ContainerService_DeployInfra_FullMethodName                    = "/fr.centralesupelec.gRPC.containerService/deployInfra"
 	ContainerService_GetLogs_FullMethodName                        = "/fr.centralesupelec.gRPC.containerService/getLogs"
 	ContainerService_ShutdownContainer_FullMethodName              = "/fr.centralesupelec.gRPC.containerService/shutdownContainer"
@@ -44,6 +45,7 @@ type ContainerServiceClient interface {
 	SaveData(ctx context.Context, opts ...grpc.CallOption) (ContainerService_SaveDataClient, error)
 	GetAdminContainer(ctx context.Context, opts ...grpc.CallOption) (ContainerService_GetAdminContainerClient, error)
 	BuildDockerImage(ctx context.Context, opts ...grpc.CallOption) (ContainerService_BuildDockerImageClient, error)
+	StopDockerImageBuild(ctx context.Context, in *StopDockerImageBuildRequest, opts ...grpc.CallOption) (*StopDockerImageBuildResponse, error)
 	DeployInfra(ctx context.Context, in *DeployRequest, opts ...grpc.CallOption) (ContainerService_DeployInfraClient, error)
 	GetLogs(ctx context.Context, in *LogRequest, opts ...grpc.CallOption) (*LogResponse, error)
 	ShutdownContainer(ctx context.Context, opts ...grpc.CallOption) (ContainerService_ShutdownContainerClient, error)
@@ -186,6 +188,15 @@ func (x *containerServiceBuildDockerImageClient) Recv() (*DockerImageResponse, e
 		return nil, err
 	}
 	return m, nil
+}
+
+func (c *containerServiceClient) StopDockerImageBuild(ctx context.Context, in *StopDockerImageBuildRequest, opts ...grpc.CallOption) (*StopDockerImageBuildResponse, error) {
+	out := new(StopDockerImageBuildResponse)
+	err := c.cc.Invoke(ctx, ContainerService_StopDockerImageBuild_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *containerServiceClient) DeployInfra(ctx context.Context, in *DeployRequest, opts ...grpc.CallOption) (ContainerService_DeployInfraClient, error) {
@@ -353,6 +364,7 @@ type ContainerServiceServer interface {
 	SaveData(ContainerService_SaveDataServer) error
 	GetAdminContainer(ContainerService_GetAdminContainerServer) error
 	BuildDockerImage(ContainerService_BuildDockerImageServer) error
+	StopDockerImageBuild(context.Context, *StopDockerImageBuildRequest) (*StopDockerImageBuildResponse, error)
 	DeployInfra(*DeployRequest, ContainerService_DeployInfraServer) error
 	GetLogs(context.Context, *LogRequest) (*LogResponse, error)
 	ShutdownContainer(ContainerService_ShutdownContainerServer) error
@@ -381,6 +393,9 @@ func (UnimplementedContainerServiceServer) GetAdminContainer(ContainerService_Ge
 }
 func (UnimplementedContainerServiceServer) BuildDockerImage(ContainerService_BuildDockerImageServer) error {
 	return status.Errorf(codes.Unimplemented, "method BuildDockerImage not implemented")
+}
+func (UnimplementedContainerServiceServer) StopDockerImageBuild(context.Context, *StopDockerImageBuildRequest) (*StopDockerImageBuildResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method StopDockerImageBuild not implemented")
 }
 func (UnimplementedContainerServiceServer) DeployInfra(*DeployRequest, ContainerService_DeployInfraServer) error {
 	return status.Errorf(codes.Unimplemented, "method DeployInfra not implemented")
@@ -527,6 +542,24 @@ func (x *containerServiceBuildDockerImageServer) Recv() (*DockerImageRequest, er
 		return nil, err
 	}
 	return m, nil
+}
+
+func _ContainerService_StopDockerImageBuild_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StopDockerImageBuildRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ContainerServiceServer).StopDockerImageBuild(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ContainerService_StopDockerImageBuild_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ContainerServiceServer).StopDockerImageBuild(ctx, req.(*StopDockerImageBuildRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _ContainerService_DeployInfra_Handler(srv interface{}, stream grpc.ServerStream) error {
@@ -735,6 +768,10 @@ var ContainerService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "fr.centralesupelec.gRPC.containerService",
 	HandlerType: (*ContainerServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "stopDockerImageBuild",
+			Handler:    _ContainerService_StopDockerImageBuild_Handler,
+		},
 		{
 			MethodName: "getLogs",
 			Handler:    _ContainerService_GetLogs_Handler,
