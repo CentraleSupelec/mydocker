@@ -6,7 +6,6 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -17,20 +16,6 @@ public class MyUserDetails implements UserDetails {
     private final String email;
     private final Long userId;
     private final Boolean enabled;
-    /** Tokens issued at or before this instant are refused; null when the account never signed out. */
-    private final Instant tokensValidAfter;
-
-    public MyUserDetails(Collection<Role> roles, String email, Long userId, Boolean enabled) {
-        this(roles, email, userId, enabled, null);
-    }
-
-    public MyUserDetails(Collection<Role> roles, String email, Long userId, Boolean enabled, Instant tokensValidAfter) {
-        this.roles = roles;
-        this.email = email;
-        this.userId = userId;
-        this.enabled = enabled;
-        this.tokensValidAfter = tokensValidAfter;
-    }
 
     /**
      * The authority the session actually carries. The authentication filter rebuilds this principal

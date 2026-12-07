@@ -10,7 +10,6 @@ service containerService {
     rpc saveData(stream SaveDataRequest) returns (stream SaveDataResponse);
     rpc getAdminContainer(stream AdminContainerRequest) returns (stream AdminContainerResponse);
     rpc buildDockerImage(stream DockerImageRequest) returns (stream DockerImageResponse);
-    rpc stopDockerImageBuild(StopDockerImageBuildRequest) returns (StopDockerImageBuildResponse);
     rpc deployInfra(DeployRequest) returns (stream DeployResponse);
     rpc getLogs(LogRequest) returns (LogResponse);
     rpc shutdownContainer(stream ShutdownContainerRequest) returns (stream ShutdownContainerResponse);
@@ -46,9 +45,6 @@ message CourseIdsByUserIdMapResponse {
 
 message InitAutoscalingRequest {
     map<string, OwnerAutoscalingConfig> owners = 1;
-    // The type (technical name) an administrator just created or saved, which caused this push.
-    // Empty on every other push (a deleted type, a deployment, the first push after a restart).
-    string changedOwner = 2;
 }
 
 enum StorageBackend {
@@ -284,16 +280,6 @@ message DockerImageResponse {
     }
     Status status = 4;
     string logs = 5;
-};
-
-message StopDockerImageBuildRequest {
-    string buildId = 1;
-};
-
-message StopDockerImageBuildResponse {
-    string buildId = 1;
-    bool stopped = 2;
-    string error = 3;
 };
 
 message Worker {

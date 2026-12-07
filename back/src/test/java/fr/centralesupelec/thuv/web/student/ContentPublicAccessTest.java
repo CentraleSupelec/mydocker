@@ -3,7 +3,6 @@ package fr.centralesupelec.thuv.web.student;
 import fr.centralesupelec.thuv.SecurityConfig;
 import fr.centralesupelec.thuv.model.Content;
 import fr.centralesupelec.thuv.repository.ContentRepository;
-import fr.centralesupelec.thuv.repository.CourseRepository;
 import fr.centralesupelec.thuv.security.JwtAuthenticationEntryPoint;
 import fr.centralesupelec.thuv.security.JwtTokenProvider;
 import org.junit.jupiter.api.Test;
@@ -32,7 +31,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class ContentPublicAccessTest {
     @Autowired MockMvc mvc;
     @MockitoBean ContentRepository contentRepository;
-    @MockitoBean CourseRepository courseRepository;
     @MockitoBean(name = "userDetailsService") UserDetailsService userDetailsService;
     @MockitoBean JdbcTemplate jdbcTemplate;
     @MockitoBean JwtTokenProvider jwtTokenProvider;
