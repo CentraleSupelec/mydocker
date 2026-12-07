@@ -2,6 +2,7 @@ package fr.centralesupelec.thuv.lti;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.security.test.context.support.WithMockUser;
@@ -29,7 +30,9 @@ import fr.centralesupelec.thuv.activity_logging.services.ActivityLogger;
 import fr.centralesupelec.thuv.security.dtos.TokenOrigin;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 
 import java.util.UUID;
@@ -87,6 +90,11 @@ class LtiSecurityIntegrationTest {
 
     @Autowired
     private JwtTokenProvider jwtTokenProvider;
+
+    // Signs the magic-link token by hand: the provider's generateToken cannot name a course before
+    // the fix, and this test must pass on both sides of it.
+    @Value("${app.jwtSecret}")
+    private String jwtSecret;
 
     @Autowired
     private CourseRepository courseRepository;
@@ -212,9 +220,21 @@ class LtiSecurityIntegrationTest {
     @Test
     void aMagicLinkSessionCannotReachAnAdministratorEndpointEither() throws Exception {
         User admin = createAdministrator();
-        String token = jwtTokenProvider.generateToken(
-                admin.getUsername(), admin.getEmail(), TokenOrigin.MAGIC_LINK
-        );
+        // A magic-link session authenticates only while its course's external access is open, so
+        // the token names such a course; otherwise the answer would be 401, not the 403 under test.
+        Course open = createCourseOwnedBy(admin);
+        open.setExternalAccess(true);
+        open.setExternalAccessExpirationDate(LocalDateTime.now().plusDays(1));
+        courseRepository.saveAndFlush(open);
+        String token = JWT.create()
+                .withIssuer("thuv")
+                .withIssuedAt(new Date())
+                .withExpiresAt(new Date(System.currentTimeMillis() + 600_000))
+                .withSubject(admin.getUsername())
+                .withClaim("email", admin.getEmail())
+                .withClaim("origin", TokenOrigin.MAGIC_LINK.toString())
+                .withClaim("courseUuid", open.getUuid().toString())
+                .sign(Algorithm.HMAC256(jwtSecret));
 
         mockMvc.perform(get("/admin/contents/").header("Authorization", "Bearer " + token))
                 .andExpect(status().isForbidden());

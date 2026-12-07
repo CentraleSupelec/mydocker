@@ -1,6 +1,8 @@
 package fr.centralesupelec.thuv.security;
 
+import fr.centralesupelec.thuv.model.Course;
 import fr.centralesupelec.thuv.model.Role;
+import fr.centralesupelec.thuv.repository.CourseRepository;
 import fr.centralesupelec.thuv.security.dtos.TokenOrigin;
 import io.sentry.Sentry;
 import org.slf4j.Logger;
@@ -23,12 +25,22 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Collection;
+import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
+    /**
+     * Response header carrying a fresh token on every authenticated call, so that a page which keeps
+     * calling the server keeps its session. Exposed to other origins by SecurityConfig.
+     */
+    public static final String REFRESHED_TOKEN_HEADER = "X-Refreshed-Token";
+
     private static final String AUTHORIZATION_HEADER = "Bearer ";
     private static final Set<String> PRIVILEGED_AUTHORITIES = Set.of("ROLE_ADMIN");
     private static final Set<String> PRIVILEGED_ROLES = Set.of("ROLE_ADMIN");
@@ -44,6 +56,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Autowired
     private SecurityContextRepository securityContextRepository;
 
+    /** Reads the course a magic-link session was opened for, to re-check its external access at renewal. */
+    @Autowired
+    private CourseRepository courseRepository;
+
     @Override
     protected void doFilterInternal(
             final HttpServletRequest request,
@@ -52,23 +68,32 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
         try {
             String jwt = getJwtFromRequest(request);
-            if (StringUtils.hasText(jwt) && tokenProvider.validateToken(jwt)) {
+            // A magic-link token whose course is closed is treated as an invalid one: no
+            // authentication and no fresh token, so the entry point answers 401.
+            if (StringUtils.hasText(jwt) && tokenProvider.validateToken(jwt) && magicLinkCourseOpen(jwt)) {
                 String username = tokenProvider.getUsernameFromJWT(jwt);
 
                 UserDetails userDetails = userDetailsService.loadUserByUsername(username);
                 if (!userDetails.isEnabled()) {
                     throw new DisabledException("Account disabled");
                 }
-                String origin = tokenProvider.getOriginFromJWT(jwt);
-                UserDetails principal = effectivePrincipal(userDetails, origin, username);
-                Authentication authentication = new UsernamePasswordAuthenticationToken(
-                        principal,
-                        null,
-                        authoritiesFor(principal, origin, username)
-                );
-                SecurityContext securityContext = SecurityContextHolder.getContext();
-                securityContext.setAuthentication(authentication);
-                securityContextRepository.saveContext(securityContext, request, response);
+                if (isRevoked(jwt, userDetails)) {
+                    // Signed out since: no authentication and no fresh token, so the chain goes on
+                    // anonymous and the entry point answers 401.
+                    logger.info("Refused a token of {} issued before its last sign-out", username);
+                } else {
+                    String origin = tokenProvider.getOriginFromJWT(jwt);
+                    UserDetails principal = effectivePrincipal(userDetails, origin, username);
+                    Authentication authentication = new UsernamePasswordAuthenticationToken(
+                            principal,
+                            null,
+                            authoritiesFor(principal, origin, username)
+                    );
+                    SecurityContext securityContext = SecurityContextHolder.getContext();
+                    securityContext.setAuthentication(authentication);
+                    securityContextRepository.saveContext(securityContext, request, response);
+                    refreshToken(jwt, origin, username, response);
+                }
             }
         } catch (DisabledException ex) {
             logger.warn("Disabled user attempted to authenticate");
@@ -80,6 +105,84 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             Sentry.captureException(ex);
         }
         filterChain.doFilter(request, response);
+    }
+
+    /**
+     * Signing out records the instant on the account (LogoutController); every token of that account
+     * issued at or before it is refused, in every tab and on every device. The iat claim carries
+     * whole seconds, so a token issued in the second of the sign-out is refused too, and a token
+     * without iat is refused once the account has signed out. Never signed out changes nothing.
+     */
+    private boolean isRevoked(String jwt, UserDetails userDetails) {
+        if (!(userDetails instanceof MyUserDetails details) || details.getTokensValidAfter() == null) {
+            return false;
+        }
+        Instant tokensValidAfter = details.getTokensValidAfter();
+        Date issuedAt = tokenProvider.getIssuedAtFromJWT(jwt);
+        return issuedAt == null || !issuedAt.toInstant().isAfter(tokensValidAfter);
+    }
+
+    /**
+     * A magic-link session lives only while the course it was opened for stays open to external
+     * access, with the condition the magic-link sign-in applies (Course.isExternalAccessClosed). A
+     * token naming no course or a malformed one, or a course that no longer exists, fails closed: the
+     * guest asks for a new link. Tokens of any other origin never consult the course.
+     */
+    private boolean magicLinkCourseOpen(String jwt) {
+        if (!TokenOrigin.MAGIC_LINK.toString().equals(tokenProvider.getOriginFromJWT(jwt))) {
+            return true;
+        }
+        String username = tokenProvider.getUsernameFromJWT(jwt);
+        String courseUuid = tokenProvider.getCourseUuidFromJWT(jwt);
+        if (courseUuid == null) {
+            logger.warn("Refused magic-link session of {}: the token names no course", username);
+            return false;
+        }
+        UUID uuid;
+        try {
+            uuid = UUID.fromString(courseUuid);
+        } catch (IllegalArgumentException ex) {
+            logger.warn("Refused magic-link session of {}: course '{}' is not a UUID", username, courseUuid);
+            return false;
+        }
+        Optional<Course> course = courseRepository.findByUuid(uuid);
+        if (course.isEmpty()) {
+            logger.warn("Refused magic-link session of {}: course {} not found", username, courseUuid);
+            return false;
+        }
+        if (course.get().isExternalAccessClosed()) {
+            logger.info("Refused magic-link session of {}: external access to course {} is closed", username, courseUuid);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Sliding session: the call is authenticated, so it answers with a token valid for a full
+     * lifetime from now, with the subject, email, origin and course (when named) of the presented
+     * one. Set before the chain continues, as a controller may commit the response. A token whose
+     * origin is missing or unrecognised is not renewed: renewing it would hand it a recognised
+     * origin, so it lives out its remaining validity.
+     */
+    private void refreshToken(String jwt, String origin, String username, HttpServletResponse response) {
+        TokenOrigin tokenOrigin = recognisedOrigin(origin);
+        if (tokenOrigin == null) {
+            return;
+        }
+        String email = tokenProvider.getEmailFromJWT(jwt);
+        String courseUuid = tokenProvider.getCourseUuidFromJWT(jwt);
+        response.setHeader(REFRESHED_TOKEN_HEADER, tokenProvider.renewToken(username, email, tokenOrigin, courseUuid));
+    }
+
+    private static TokenOrigin recognisedOrigin(String origin) {
+        if (origin == null) {
+            return null;
+        }
+        try {
+            return TokenOrigin.valueOf(origin);
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     /**
