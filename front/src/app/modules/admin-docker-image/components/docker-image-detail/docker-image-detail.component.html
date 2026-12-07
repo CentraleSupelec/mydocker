@@ -79,17 +79,6 @@
       >
         <mat-icon>play_circle_filled</mat-icon>
       </button>
-      <ng-container *ngIf="element?.status === 'BUILDING'">
-        <button
-          mat-icon-button
-          data-testid="stop-build"
-          [matTooltip]="'admin.docker_images.builds.actions.stop' | translate"
-          (click)="stopBuild(element)"
-          *ngxPermissionsOnly="['docker_image.' + dockerImage?.id + '.edit', 'docker_image.' + dockerImage?.id + '.creator', 'ROLE_ADMIN']"
-        >
-          <mat-icon>stop_circle</mat-icon>
-        </button>
-      </ng-container>
       <button mat-icon-button [matTooltip]="'admin.docker_images.builds.actions.view' | translate" (click)="openDetailDialog(element)">
         <mat-icon>loupe</mat-icon>
       </button>
