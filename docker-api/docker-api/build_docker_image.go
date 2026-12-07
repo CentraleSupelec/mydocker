@@ -29,6 +29,64 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// buildIdLabel is set on the swarm service of a build and holds DockerImageRequest.buildId. It is
+// how a stop request finds the live build container.
+const buildIdLabel = "mydocker.build.id"
+
+// stopBuild removes the swarm services that carry exactly this build id. It reports true when it
+// removed at least one. No such service, or one that vanished before it was removed, is not an
+// error. A failed list, or a failed removal that is not "not found", is.
+func (d *DockerImageBuilder) stopBuild(ctx context.Context, buildId string) (bool, error) {
+	// An empty id would turn the filter into "the label is set to nothing", and a stop of nobody
+	// in particular is a caller bug: refuse it rather than guess.
+	if buildId == "" {
+		return false, fmt.Errorf("cannot stop a build without a build id")
+	}
+	filtersArgs := filters.NewArgs(filters.Arg("label", buildIdLabel+"="+buildId))
+	services, err := d.dockerClient.ServiceList(ctx, types.ServiceListOptions{Filters: filtersArgs})
+	if err != nil {
+		return false, fmt.Errorf("unable to list the services of build %s: %s", buildId, err)
+	}
+	stopped := false
+	var removeErr error
+	for _, service := range services {
+		// Checked again on the service itself: the filter is the daemon's to apply, and a stop of
+		// one build must never touch another build's service or a student environment.
+		if service.Spec.Labels[buildIdLabel] != buildId {
+			continue
+		}
+		err := d.dockerClient.ServiceRemove(ctx, service.ID)
+		switch {
+		case err == nil:
+			log.Infof("Stopped build %s by removing service %s", buildId, service.ID)
+			stopped = true
+		case errdefs.IsNotFound(err):
+			// The build ended, or another stop removed it, between the list and the removal.
+			log.Debugf("Service %s of build %s was already gone", service.ID, buildId)
+		default:
+			log.Errorf("failed to remove service %s of build %s: %s", service.ID, buildId, err)
+			if removeErr == nil {
+				removeErr = fmt.Errorf("unable to remove service %s of build %s: %s", service.ID, buildId, err)
+			}
+		}
+	}
+	return stopped, removeErr
+}
+
+// stopDockerImageBuild answers a stopDockerImageBuild request. It never fails as a call: the
+// outcome is in the response (Stopped, Error).
+func stopDockerImageBuild(ctx context.Context, dockerClient dockerImageBuilderDockerClient, buildId string) *pb.StopDockerImageBuildResponse {
+	stopped, err := newDockerImageBuilder(dockerClient, nil).stopBuild(ctx, buildId)
+	response := &pb.StopDockerImageBuildResponse{
+		BuildId: buildId,
+		Stopped: stopped,
+	}
+	if err != nil {
+		response.Error = err.Error()
+	}
+	return response
+}
+
 func buildDockerImageWorker(in chan *pb.DockerImageRequest, out chan *pb.DockerImageResponse, dockerClient dockerImageBuilderDockerClient) {
 	dockerImageBuilder := newDockerImageBuilder(dockerClient, NewDockerUtils(dockerClient))
 	for request := range in {
@@ -152,9 +210,10 @@ func (d *DockerImageBuilder) doDockerImageBuild(volumeName string, imageName str
 	spec := swarm.ServiceSpec{
 		// A build runs once and is finished when its task completes. Nothing else about the
 		// service says so, and without this label the reaper below cannot tell a finished job
-		// from a long-running service that merely exited cleanly.
+		// from a long-running service that merely exited cleanly. The build id label is how a
+		// stop request finds this service.
 		Annotations: swarm.Annotations{
-			Labels: map[string]string{oneShotLabel: "true"},
+			Labels: map[string]string{oneShotLabel: "true", buildIdLabel: buildId},
 		},
 		TaskTemplate: swarm.TaskSpec{
 			RestartPolicy: &swarm.RestartPolicy{
@@ -198,6 +257,13 @@ func (d *DockerImageBuilder) doDockerImageBuild(volumeName string, imageName str
 	completed, taskError := false, ""
 	for completed == false && taskError == "" {
 		tasks, err := d.dockerClient.TaskList(ctx, types.TaskListOptions{Filters: filters.NewArgs(filters.Arg("service", service.ID))})
+		if errdefs.IsNotFound(err) {
+			// The service was removed under us, by a stop request: end like a failed build, and
+			// remove the build volume as the failed-build path below does.
+			log.Infof("Service %s of build %s is gone, the build was stopped", service.ID, buildId)
+			d.removeStoppedBuildVolume(volumeName, time.Now().Add(volumeCleanupBudget))
+			return fmt.Errorf("build stopped")
+		}
 		if err != nil {
 			return err
 		}
@@ -494,6 +560,32 @@ func (d *DockerImageBuilder) removeCopyContainer(containerRef string, deadline t
 			return false
 		}
 	}
+}
+
+// removeStoppedBuildVolume deletes the build volume of a build whose service a stop removed.
+//
+// The volume certainly exists and is ours, so unlike the failed-create cleanup there is nothing to
+// look for: not-found means it is already gone. A removal can still fail for a while, because the
+// build container may be shutting down and holding the volume busy right after its service is
+// removed. Once the worker returns nothing else knows the name, so a failure is retried within the
+// shared cleanup budget rather than abandoned.
+func (d *DockerImageBuilder) removeStoppedBuildVolume(volumeName string, deadline time.Time) {
+	for {
+		err, attempted := cleanupCall(deadline, func(ctx context.Context) error {
+			return d.dockerClient.VolumeRemove(ctx, volumeName, true)
+		})
+		if !attempted {
+			break
+		}
+		if err == nil || errdefs.IsNotFound(err) {
+			return
+		}
+		log.Errorf("failed to remove volume %s after a stopped build, retrying: %v", volumeName, err)
+		if !sleepBeforeRetry(deadline) {
+			break
+		}
+	}
+	log.Errorf("volume %s of a stopped build could not be removed within the window; it may be leaked", volumeName)
 }
 
 // removeBuildVolumeWithinDeadline deletes a build volume whose create reported an error.

@@ -124,6 +124,8 @@ type ScaleUpConfig struct {
 	// Loaded is true once a complete list of types was applied, by a push of the back or by the
 	// pull at startup. Nothing is destroyed before.
 	Loaded bool
+	// JoinFailures counts, per type, the VMs that never joined the Swarm.
+	JoinFailures joinFailureTracker
 }
 
 type InstanceRegions struct {

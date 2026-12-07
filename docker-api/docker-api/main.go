@@ -110,8 +110,6 @@ type config struct {
 	TerraformRegion         string
 	HostsFilePath           string
 	VolumeMounts            []volumeMount
-	// DeployTimeout: Go duration, longest a deploy container may run. Default 60m.
-	DeployTimeout string
 }
 
 type dockerConfig struct {
@@ -367,6 +365,12 @@ func (s *server) BuildDockerImage(stream pb.ContainerService_BuildDockerImageSer
 		in <- req
 	}
 	return nil
+}
+
+// StopDockerImageBuild is a unary call of its own, not a message on the build stream, because the
+// stream may be the broken part of a stuck build. The outcome is in the response, never a gRPC error.
+func (s *server) StopDockerImageBuild(ctx context.Context, request *pb.StopDockerImageBuildRequest) (*pb.StopDockerImageBuildResponse, error) {
+	return stopDockerImageBuild(ctx, s.dockerClient, request.GetBuildId()), nil
 }
 
 func (s *server) ShutdownContainer(stream pb.ContainerService_ShutdownContainerServer) error {
