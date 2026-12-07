@@ -1,6 +1,7 @@
 package fr.centralesupelec.thuv.security;
 
 import com.auth0.jwt.JWT;
+import com.auth0.jwt.JWTCreator;
 import com.auth0.jwt.JWTVerifier;
 import com.auth0.jwt.algorithms.Algorithm;
 import com.auth0.jwt.exceptions.JWTVerificationException;
@@ -19,6 +20,9 @@ import java.util.Date;
 public class JwtTokenProvider {
     private static final Logger logger = LoggerFactory.getLogger(JwtTokenProvider.class);
 
+    /** Names the course a magic-link session was opened for; absent from every other origin. */
+    private static final String COURSE_UUID_CLAIM = "courseUuid";
+
     private final int jwtExpirationInMs;
 
     private final Algorithm algorithmHS256;
@@ -34,20 +38,50 @@ public class JwtTokenProvider {
     }
 
     public String generateToken(String username, String email, TokenOrigin tokenOrigin) {
+        return generateToken(username, email, tokenOrigin, null);
+    }
 
+    /**
+     * As above, naming the course the session was opened for; {@code courseUuid} null leaves the
+     * claim out.
+     */
+    public String generateToken(String username, String email, TokenOrigin tokenOrigin, String courseUuid) {
+        logger.info("Signing JWT for " + username);
+        return sign(username, email, tokenOrigin, courseUuid);
+    }
+
+    /**
+     * Signs a fresh token, valid for a full lifetime from now, for a session the caller has already
+     * authenticated. Called on every authenticated request, so it logs at debug only.
+     */
+    public String renewToken(String username, String email, TokenOrigin tokenOrigin) {
+        return renewToken(username, email, tokenOrigin, null);
+    }
+
+    /**
+     * As above, keeping the course the session was opened for; {@code courseUuid} null leaves the
+     * claim out.
+     */
+    public String renewToken(String username, String email, TokenOrigin tokenOrigin, String courseUuid) {
+        logger.debug("Renewing JWT for {}", username);
+        return sign(username, email, tokenOrigin, courseUuid);
+    }
+
+    private String sign(String username, String email, TokenOrigin tokenOrigin, String courseUuid) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + jwtExpirationInMs);
 
-        logger.info("Signing JWT for " + username);
-
-        return JWT.create()
+        JWTCreator.Builder builder = JWT.create()
                 .withIssuer("thuv")
                 .withExpiresAt(expiryDate)
                 .withIssuedAt(now)
                 .withSubject(username)
                 .withClaim("email", email)
-                .withClaim("origin", tokenOrigin.toString())
-                .sign(algorithmHS256);
+                .withClaim("origin", tokenOrigin.toString());
+        if (courseUuid != null) {
+            builder.withClaim(COURSE_UUID_CLAIM, courseUuid);
+        }
+        return builder.sign(algorithmHS256);
     }
 
     /**
@@ -56,6 +90,20 @@ public class JwtTokenProvider {
      */
     public String getOriginFromJWT(String token) {
         return JWT.decode(token).getClaim("origin").asString();
+    }
+
+    /** Reads back the course claim of a magic-link session. Returns null when the claim is absent. */
+    public String getCourseUuidFromJWT(String token) {
+        return JWT.decode(token).getClaim(COURSE_UUID_CLAIM).asString();
+    }
+
+    public String getEmailFromJWT(String token) {
+        return JWT.decode(token).getClaim("email").asString();
+    }
+
+    /** The iat claim, in whole seconds as the JWT carries it; null when the claim is absent. */
+    public Date getIssuedAtFromJWT(String token) {
+        return JWT.decode(token).getIssuedAt();
     }
 
     public String getUsernameFromJWT(String token) {

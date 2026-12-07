@@ -77,14 +77,13 @@ public class InitAutoscalingService {
     }
 
     public void initAutoscalingByCluster(Cluster cluster) {
-        // A cluster created or renamed after boot is absent from the map: treat it as not initialised.
-        if (!isAutoscalingInitializedMap.getOrDefault(cluster.getName(), false) && cluster.getDeploymentEnabled()) {
+        if (!isAutoscalingInitializedMap.get(cluster.getName()) && cluster.getDeploymentEnabled()) {
             try {
                 sendInitRequest(cluster);
                 isAutoscalingInitializedMap.put(cluster.getName(), true);
                 logger.info(String.format("Successfully initialized autoscaling config for cluster %s", cluster.getName()));
             } catch (Exception e) {
-                logger.error(String.format("Could not initialize autoscaling config for cluster %s : %s", cluster.getName(), e.getMessage()), e);
+                logger.error(String.format("Could not initialize autoscaling config for cluster %s : %s", e.getMessage()), cluster.getName(), e);
             }
         } else {
             logger.debug(String.format("Autoscaling already initialized for cluster %s, skipping", cluster.getName()));

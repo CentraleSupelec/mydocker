@@ -4,10 +4,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
-### Fixed
-- A failed autoscaling init for a cluster is logged with the cluster name and the real error. Before, the log call itself failed with "Format specifier '%s'", which turned a deployment reported DONE by the Go API into ERROR (with the deployment error mail) and replaced the Go API's error text of a failed one
-
 ## 2.38.0
 ### Added
 - A course can cut its labs' internet access (exams) through `noInternet`, stored in the new column `courses.no_internet` (not null, default false, changeset 54) and sent to the Go API as `ContainerRequestOptions.noInternet` (field 19). A null value on update keeps the stored one, so a front that does not send the field cannot turn internet back on. Saving such a course answers 400 when it has no HTTP port, requires a port that is not HTTP, or uses a port variable in its command. When a lab of such a course comes back with a published port (an older Go API), the back records a failed start without address, port or credentials and shuts the lab down. Needs the Go API with field 19 deployed first: an older Go API ignores the field

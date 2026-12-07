@@ -1,0 +1,23 @@
+databaseChangeLog:
+  - changeSet:
+      id: 1793000000000-2
+      author: snesiubedreag
+      comment: >-
+        Signing out ends the session on the server: the tokens of an account issued at or before
+        this instant are refused. Null when the account never signed out.
+      preConditions:
+        # A database that ran this change under an earlier file name already has the column.
+        - onFail: MARK_RAN
+        - not:
+            - columnExists:
+                tableName: users
+                columnName: tokens_valid_after
+      changes:
+        - addColumn:
+            tableName: users
+            columns:
+              - column:
+                  name: tokens_valid_after
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: true

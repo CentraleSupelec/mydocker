@@ -58,4 +58,5 @@
     <include file="changelogs/53.add_course_run_uid.yml" relativeToChangelogFile="true"/>
     <include file="changelogs/54.add_course_no_internet.yml" relativeToChangelogFile="true"/>
     <include file="changelogs/55.add_login_announcement_content.yml" relativeToChangelogFile="true"/>
+    <include file="changelogs/57.add_user_tokens_valid_after.yml" relativeToChangelogFile="true"/>
 </databaseChangeLog>
