@@ -3,6 +3,7 @@ package fr.centralesupelec.thuv.docker_build.model;
 import static java.lang.Integer.MAX_VALUE;
 
 import lombok.Data;
+import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 import fr.centralesupelec.thuv.model.Cluster;
 import jakarta.persistence.*;
@@ -30,6 +31,9 @@ public class DockerImageBuild {
 
     @UpdateTimestamp
     private LocalDateTime updatedOn;
+
+    @CreationTimestamp
+    private LocalDateTime createdOn;
 
     @ManyToOne
     @JoinColumn(name = "docker_image_id")

@@ -46,7 +46,9 @@ public class MyUserDetailsService implements UserDetailsService {
                 .orElseThrow(
                         () -> new UsernameNotFoundException("User " + s + " not found !")
                 );
-        return new MyUserDetails(user.getRoles(), user.getUsername(), user.getId(), user.getEnabled());
+        return new MyUserDetails(
+                user.getRoles(), user.getUsername(), user.getId(), user.getEnabled(), user.getTokensValidAfter()
+        );
     }
 
     /**

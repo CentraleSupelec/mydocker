@@ -5,6 +5,7 @@ import fr.centralesupelec.thuv.model.ComputeType;
 import fr.centralesupelec.thuv.model.CourseSession;
 import fr.centralesupelec.thuv.repository.CourseSessionRepository;
 import fr.centralesupelec.thuv.scale_up.dtos.DeploymentDto;
+import fr.centralesupelec.thuv.scale_up.dtos.DeploymentDtoPage;
 import fr.centralesupelec.thuv.scale_up.dtos.DeploymentSessionDto;
 import fr.centralesupelec.thuv.scale_up.dtos.LaunchUpdateDeploymentDto;
 import fr.centralesupelec.thuv.scale_up.dtos.OVHRegionWorkerWithSessionDto;
@@ -18,6 +19,9 @@ import fr.centralesupelec.thuv.scale_up.repository.DeploymentRepository;
 import fr.centralesupelec.thuv.scale_up.repository.OVHRegionWorkerRepository;
 import fr.centralesupelec.thuv.scale_up.services.DeleteDeploymentService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import jakarta.validation.Valid;
@@ -44,11 +48,13 @@ public class DeploymentController {
     private final DeleteDeploymentService deleteDeploymentService;
 
     @GetMapping
-    public List<DeploymentDto> getDeployments() {
-        return deploymentRepository.findByOrderByStartDateTimeDesc()
-                .stream()
-                .map(deploymentMapper::convertToDto)
-                .collect(Collectors.toList());
+    public Page<DeploymentDto> getDeployments(
+            @PageableDefault(size = 25) final Pageable pageable
+    ) {
+        return new DeploymentDtoPage(
+                deploymentRepository.findByOrderByStartDateTimeDesc(pageable)
+                        .map(deploymentMapper::convertToDto)
+        );
     }
 
     @GetMapping("{id}")
