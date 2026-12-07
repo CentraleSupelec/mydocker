@@ -234,8 +234,11 @@
           "actions": {
             "create": "Create a new build",
             "view": "View build details",
-            "test": "Test this build"
+            "test": "Test this build",
+            "stop": "Stop this build"
           },
+          "stop_success": "The build has been stopped",
+          "stop_error": "The build could not be stopped",
           "no_data": "No builds have been created yet",
           "loading": "Loading builds...",
           "creation_error_line_1": "An error occurred while initializing the container",
