@@ -1,0 +1,30 @@
+databaseChangeLog:
+- changeSet:
+    id: 1793000000000-1
+    author: snesiubedreag
+    comment: >-
+      Record when an image build started, so a build in progress for too long can be stopped.
+
+      updated_on moves with every log update and cannot say since when a build is in progress.
+      Existing rows get their updated_on, or now when it is missing: the builds stuck today are
+      older than the timeout and are stopped at the first check after the deploy, which is wanted.
+    preConditions:
+    # A database that ran this change under an earlier file name already has the column.
+    - onFail: MARK_RAN
+    - not:
+      - columnExists:
+          tableName: docker_image_build
+          columnName: created_on
+    changes:
+    - addColumn:
+        tableName: docker_image_build
+        columns:
+        - column:
+            name: created_on
+            type: timestamp
+    - sql:
+        sql: UPDATE docker_image_build SET created_on = COALESCE(updated_on, NOW())
+    rollback:
+    - dropColumn:
+        tableName: docker_image_build
+        columnName: created_on

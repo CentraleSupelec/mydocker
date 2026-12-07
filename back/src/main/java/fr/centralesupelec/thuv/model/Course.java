@@ -157,4 +157,15 @@ public class Course {
     @EqualsAndHashCode.Exclude
     @ToString.Exclude
     private SlurmCluster slurmCluster;
+
+    /**
+     * The one condition for magic-link guests, checked when a link is issued, when it is consumed and
+     * at every session renewal. A deleted course is closed to external access whatever its external
+     * access settings say.
+     */
+    public boolean isExternalAccessClosed() {
+        return status == CourseStatus.DELETED
+                || !externalAccess
+                || externalAccessExpirationDate.isBefore(LocalDateTime.now());
+    }
 }
