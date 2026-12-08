@@ -234,8 +234,11 @@
         "actions": {
           "create": "Créer un nouveau build",
           "view": "Voir les informations sur le build",
-          "test": "Tester ce build"
+          "test": "Tester ce build",
+          "stop": "Arrêter ce build"
         },
+        "stop_success": "Le build a été arrêté",
+        "stop_error": "Le build n'a pas pu être arrêté",
         "no_data":"Aucun build encore effectué",
         "loading": "Chargement des builds...",
         "creation_error_line_1": "Une erreur est survenue lors de l'initialisation du conteneur",

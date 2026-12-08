@@ -68,6 +68,10 @@ export class DockerImageApiService {
     return this.httClient.post<void>(`${this.config.back_url}images/${id}/build`, data);
   }
 
+  stopDockerImageBuild(imageId: number, buildId: number): Observable<void> {
+    return this.httClient.post<void>(`${this.config.back_url}images/${imageId}/build/${buildId}/stop`, {});
+  }
+
   initTestDockerImageBuild(id: number): Observable<void> {
     return this.httClient.post<void>(`${this.config.back_url}images/build/${id}`, {})
   }
