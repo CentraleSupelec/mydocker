@@ -4,7 +4,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 2.33.0
+### Added
+- A "Copy" button in the environment log dialog copies the log as plain text, in the interface language, and shows a confirmation: the environment name, the image, the number of omitted tasks when there are some, and for each task its header with the date as the API sent it, a truncation or read error notice when it has one, and its log
+- A Stop button on each build in progress (status `BUILDING`) in the build list of an image, shown to administrators and to users who can edit the image or created it. It asks the back to stop the build, shows a success or an error message, and reloads the list, so a build that had already finished shows its real status. Needs back 2.39.0 and Go API 2.24.0
+### Changed
+- The session no longer ends one day after sign-in but follows the back's sliding token: the fresh token sent back in the `X-Refreshed-Token` header of an answer (any answer but a 401) replaces the held one when it belongs to the same account and expires later, so a late or out-of-order answer changes nothing. The fresh token is kept in memory only: local storage keeps the token written at sign-in, so another tab never writes back a session the user signed out of, and a page reload goes back to the stored token. Needs back 2.39.0
+- Signing out now first asks the back to end the session (`POST auth/logout`, with the token the tab holds), which refuses every token of the account issued before, in every tab and on every device. The wait is limited to 3 seconds: a slow or failed call never keeps the user signed in. Needs back 2.39.0
+- The deployment list loads one page of 25 deployments at a time from the back, with a paginator under the table, instead of the whole list; deleting a deployment reloads the page shown. A failed page request keeps the rows shown and puts the paginator back on their page. Needs back 2.39.0
 ### Fixed
 - The student dashboard no longer logs "Failed to load welome content" (typo included) in the browser console when no welcome text exists: a 404 on the welcome content leaves the area empty and logs nothing. Other errors are still logged, spelled "welcome"
 
