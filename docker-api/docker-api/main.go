@@ -110,6 +110,8 @@ type config struct {
 	TerraformRegion         string
 	HostsFilePath           string
 	VolumeMounts            []volumeMount
+	// DeployTimeout: Go duration, longest a deploy container may run. Default 60m.
+	DeployTimeout string
 }
 
 type dockerConfig struct {

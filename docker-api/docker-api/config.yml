@@ -18,6 +18,8 @@ LogLevel: trace
 CephFSPrefix: "dev"
 CephServiceName: ""
 DeployImage: "myregistry.com/mydocker/deploy"
+# Longest a deployment may run before its container is stopped (a Go duration, 60m when absent).
+DeployTimeout: "60m"
 AdminImage: "myregistry.com/mydocker/filebrowser:latest"
 Environment: "dev"
 AutoscalingStateBaseUrl: https://example.com/terraform-preprod
