@@ -41,5 +41,6 @@
 </div>
 
 <div mat-dialog-actions fxLayout="row" fxLayoutAlign="end center">
+  <button mat-stroked-button class="log-dialog__copy" (click)="copy()">{{ 'container.logs.copy' | translate }}</button>
   <button mat-flat-button color="primary" (click)="close()">{{ 'container.logs.close' | translate }}</button>
 </div>

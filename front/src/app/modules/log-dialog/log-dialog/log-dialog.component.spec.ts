@@ -5,6 +5,7 @@ import { CommonModule } from "@angular/common";
 import { LogDialogComponent } from './log-dialog.component';
 import { IServiceLogs, ITaskLog } from "../../shell/interfaces/container";
 import { TranslateTestingModule } from 'src/testing/translate-testing.module';
+import { ClipboardSnackService } from "../../utils/snack-notification/clipboard-snack.service";
 
 function taskLog(overrides: Partial<ITaskLog> = {}): ITaskLog {
   return {
@@ -27,6 +28,8 @@ function render(data: IServiceLogs): ComponentFixture<LogDialogComponent> {
     providers: [
       { provide: MAT_DIALOG_DATA, useValue: data },
       { provide: MatDialogRef, useValue: { close: () => undefined } },
+      // The dialog copies through this service; MatSnackBar behind it is not provided here.
+      { provide: ClipboardSnackService, useValue: { copyWithNotification: () => undefined } },
     ],
   });
   const fixture = TestBed.createComponent(LogDialogComponent);
