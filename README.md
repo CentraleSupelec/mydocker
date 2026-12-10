@@ -1,4 +1,9 @@
-# MyDocker - CentraleSupélec's virtual lab platform
+# Planets
+
+![Logo Planets](docs/assets/logo-planets.svg "Logo Planets")
+
+> Previously MyDocker - CentraleSupélec's virtual lab platform
+
 [![SWH](https://archive.softwareheritage.org/badge/swh:1:dir:b39e55f13fd1f808cc87cc73d1e4401cbaf69bf9/)](https://archive.softwareheritage.org/swh:1:dir:b39e55f13fd1f808cc87cc73d1e4401cbaf69bf9;origin=https://github.com/CentraleSupelec/mydocker;visit=swh:1:snp:80a7fd8b4ba2f7c3e03357b1f5a32d8f21e83ae5;anchor=swh:1:rev:920ff5d51de5125f84335bd8390536e7e0d75b37)
 
 A scalable virtual labs provider based on Docker with simple integration to your LMS (Learning Management System).
@@ -6,7 +11,7 @@ A scalable virtual labs provider based on Docker with simple integration to your
 ## Description
 Easily give your students access to hundreds of labs based on Docker, directly from your LMS (such as Moodle) in a scalable infrastructure.
 
-With MyDocker :
+With Planets :
 - you are free to schedule labs whenever you want (by using cloud computing resourses), and free to update you labs' environements without having to ask support from the IT team (your environements are indepedent from others and thus will not cause any conflict)
 - you give access to the same lab environement with the same performance to the students
 - you keep your students data private and do not leak personnal information
@@ -61,7 +66,7 @@ graph TB
 
 The documentation is available on our [Github project's page](https://centralesupelec.github.io/mydocker).
 
-To install MyDocker in production, follow the [production installation guide](https://centralesupelec.github.io/mydocker/install/).
+To install Planets in production, follow the [production installation guide](https://centralesupelec.github.io/mydocker/install/).
 
 To edit the documentation, you can serve it localy : `docker run --rm -it -p 8000:8000 -v ${PWD}:/docs squidfunk/mkdocs-material`
 
