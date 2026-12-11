@@ -1,0 +1,1178 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Plateforme de TP numériques dans le cloud">
+      
+      
+        <meta name="author" content="CentraleSupélec">
+      
+      
+        <link rel="canonical" href="https://centralesupelec.github.io/mydocker/install/security/">
+      
+      
+        <link rel="prev" href="../operations/">
+      
+      
+        <link rel="next" href="../not-covered/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Security - MyDocker</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#security" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="MyDocker" class="md-header__button md-logo" aria-label="MyDocker" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            MyDocker
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Security
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/CentraleSupelec/mydocker" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    CentraleSupelec/mydocker
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="MyDocker" class="md-nav__button md-logo" aria-label="MyDocker" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    MyDocker
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/CentraleSupelec/mydocker" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    CentraleSupelec/mydocker
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Présentation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simple pour l'enseignant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../student_xp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simple pour l'étudiant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../other_ressources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Autres ressources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Production installation (English)
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Production installation (English)
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture and limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prerequisites/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prerequisites
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Example inventory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#exposed-ports" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exposed ports
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#machines-with-public-addresses-only" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Machines with public addresses only
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Machines with public addresses only">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#swarm-nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Swarm nodes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#web-node" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Web node
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#nfs-server" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        NFS server
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#isolating-the-nfs-server-from-student-containers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Isolating the NFS server from student containers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#secrets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Secrets
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#administrator-accounts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Administrator accounts
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../not-covered/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Not covered
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#exposed-ports" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exposed ports
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#machines-with-public-addresses-only" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Machines with public addresses only
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Machines with public addresses only">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#swarm-nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Swarm nodes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#web-node" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Web node
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#nfs-server" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        NFS server
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#isolating-the-nfs-server-from-student-containers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Isolating the NFS server from student containers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#secrets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Secrets
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#administrator-accounts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Administrator accounts
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="security">Security</h1>
+<h2 id="exposed-ports">Exposed ports</h2>
+<p>The lab reverse proxy and every lab port are published in Docker Swarm ingress mode. Each
+swarm node, the manager included, answers on all of them. Docker writes its own firewall
+rules, so <code>ufw</code> or <code>firewalld</code> on the node does not filter these ports.</p>
+<table>
+<thead>
+<tr>
+<th>Port</th>
+<th>On</th>
+<th>Must be open to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>80, 443</td>
+<td>Web node</td>
+<td>Internet</td>
+</tr>
+<tr>
+<td>80, 443</td>
+<td>Swarm nodes</td>
+<td>Internet (labs through the lab reverse proxy)</td>
+</tr>
+<tr>
+<td>10100 to 15000</td>
+<td>Swarm nodes</td>
+<td>Nobody, unless your courses use SSH or other TCP ports. The web node needs them for courses with a required TCP port</td>
+</tr>
+<tr>
+<td>50000</td>
+<td>Manager</td>
+<td>Web node only</td>
+</tr>
+<tr>
+<td>2377/tcp, 7946/tcp+udp, 4789/udp</td>
+<td>Swarm nodes</td>
+<td>Other swarm nodes only</td>
+</tr>
+<tr>
+<td>22</td>
+<td>All four machines</td>
+<td>The control machine and your operators</td>
+</tr>
+</tbody>
+</table>
+<p>Ports 10100 to 15000 carry each lab's own ports, HTTP labs included. On these ports an HTTP lab
+answers in plain HTTP, without the lab reverse proxy and its TLS. Block the range at the
+network edge (your provider's firewall or security groups). If courses need SSH or TCP access,
+open only that use.</p>
+<p>The lab reverse proxy adds no login. A lab is protected by its random address and by the login
+of its image. Use images that ask for the credentials MyDocker passes to them (the course
+Command field), and delete test courses that run images without a login.</p>
+<h2 id="machines-with-public-addresses-only">Machines with public addresses only</h2>
+<p>The installation expects a private network between the machines and a firewall at the network
+edge. Without an edge firewall, on machines whose only address is public, every machine faces
+the internet directly. On the blind test installation (see
+<a href="../installation/#notes">Notes</a>), built that way, before any host firewall:</p>
+<ul>
+<li>a lab port between 10100 and 15000 answered from the internet in plain HTTP; with an image
+  that has no login, as the test course of step 8, anyone could use the lab,</li>
+<li>ports 2377 and 7946 of the swarm nodes and port 50000 of the manager answered from the
+  internet.</li>
+</ul>
+<p>These steps assume that the address in <code>hosts</code> (<code>ansible_host</code>) of each machine is the address
+of its default route, with no address translation in between.</p>
+<h3 id="swarm-nodes">Swarm nodes</h3>
+<p><code>ufw</code> and <code>firewalld</code> do not fix this on the swarm nodes: Docker bypasses them for the ports it
+publishes. Run the example play <a href="../examples/edge-firewall.yml"><code>edge-firewall.yml</code></a> after
+installation step 4:</p>
+<pre><code class="language-sh">ansible-playbook -i hosts --vault-password-file .vault-pass edge-firewall.yml
+</code></pre>
+<p>On each swarm node, on the interface of the default route only, it lets in:</p>
+<ul>
+<li>swarm ports 2377/tcp, 7946/tcp+udp and 4789/udp from the swarm nodes only,</li>
+<li>port 50000 (manager) from the web node only,</li>
+<li>lab ports 10100 to 15000 from the web node only,</li>
+<li>nothing on port 111 (<code>rpcbind</code>, not needed by the NFS version 4 mount),</li>
+<li>every other port, 22, 80 and 443 included.</li>
+</ul>
+<p>A systemd unit, <code>mydocker-edge-firewall</code>, adds the rules again at each boot, before Docker
+starts. Docker requires the unit: if the rules cannot be added, Docker does not start on that
+node, so no lab runs there without them. Do not stop or restart the unit by hand: that stops or
+restarts Docker and every lab on the node. Rerunning the play is safe. To drop the play later,
+for example once an edge firewall is in place, run <code>sudo systemctl disable
+mydocker-edge-firewall</code> on each swarm node first: Docker then no longer requires it, and nothing
+stops. The rules go at the next reboot. This removal was not tried.</p>
+<p>Check on each swarm node:</p>
+<pre><code class="language-sh">systemctl is-active mydocker-edge-firewall                                    # active
+systemctl show -p Requires --value docker | grep -o mydocker-edge-firewall     # mydocker-edge-firewall
+</code></pre>
+<p>Check from a machine outside your network, neither the web node nor a swarm node:</p>
+<pre><code class="language-sh">nc -z -w 5 &lt;manager-ip&gt; 2377 &amp;&amp; echo open || echo closed    # closed
+</code></pre>
+<p>After step 5, also <code>nc -z -w 5 &lt;manager-ip&gt; 50000 &amp;&amp; echo open || echo closed</code> prints
+<code>closed</code> from outside, and <code>open</code> from the web node.</p>
+<p>After step 9, with a lab running: find its port on the manager. <code>&lt;lab&gt;</code> is the lab's service
+name, <code>&lt;user id&gt;-&lt;course id&gt;</code>; <code>sudo docker service ls</code> lists them.</p>
+<pre><code class="language-sh">sudo docker service inspect &lt;lab&gt; --format '{{ range .Endpoint.Ports }}{{ .PublishedPort }} {{ end }}'
+</code></pre>
+<p>From outside, <code>curl -m 5 http://&lt;worker-ip&gt;:&lt;lab port&gt;/</code> times out, and the lab still opens at
+its <code>https://</code> address.</p>
+<h3 id="web-node">Web node</h3>
+<p>The back answers on port 8080 of every address of the web node, in plain HTTP. Nothing on the
+web node is published by Docker, so <code>ufw</code> works there. On the web node:</p>
+<pre><code class="language-sh">sudo ufw allow 22/tcp
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw --force enable
+</code></pre>
+<p>Check after step 5, when the back runs: from outside, <code>nc -z -w 5 &lt;web-ip&gt; 8080 &amp;&amp; echo open
+|| echo closed</code> prints <code>closed</code>, and <code>https://&lt;web name&gt;</code> loads.</p>
+<h3 id="nfs-server">NFS server</h3>
+<p>Allow port 2049 from the swarm nodes only, see <a href="../prerequisites/#nfs-export">NFS export</a>.</p>
+<h3 id="limits">Limits</h3>
+<ul>
+<li>On the blind test installation, the play ran once, after step 9, with the rules for port 111
+  not yet in it. After it, from the internet, the lab port and ports 2377, 7946 and 50000 were
+  closed; from the web node, the lab port and port 50000 were open; nodes stayed <code>Ready</code>, and
+  labs started, stopped and kept their files. Port 4789 was not measured. Running the play at
+  step 4, the lab port and web node checks above, and the web node rules were not tried.</li>
+<li>The current play then ran on the same machines, over the earlier version, without restarting
+  Docker; a second run changed nothing. From outside, TCP ports 2377, 7946, 50000 and 111 of
+  the manager and 2377 of the workers were closed (UDP not measured), and port 50000 was open
+  from the web node. A rebooted worker came back <code>Ready</code>,
+  with the unit started before Docker and the rules in place. With the unit forced to fail,
+  the worker booted with Docker stopped, no container running, and the node <code>Down</code>; rerunning
+  the play, then <code>sudo systemctl start docker</code>, brought it back <code>Ready</code>. The lab port rule was
+  not measured again with this version: no lab ran.</li>
+<li>Students cannot reach SSH or TCP ports of their labs: the play opens the lab range to the web
+  node only.</li>
+<li>IPv4 only. If the machines have a public IPv6 address, filter it with your provider.</li>
+<li>Traffic between the lab reverse proxy and the labs crosses the network between the nodes
+  without encryption, here the internet. The installation has no option to encrypt it.</li>
+<li>To add a worker, see <a href="../operations/#add-and-remove-a-worker">Add and remove a worker</a>: the
+  play runs before the swarm play, or the manager refuses the new worker.</li>
+</ul>
+<h2 id="isolating-the-nfs-server-from-student-containers">Isolating the NFS server from student containers</h2>
+<p>The export trusts the swarm nodes as root (<code>no_root_squash</code>), and labs run code you do not
+control. <a href="../installation/#4-block-lab-containers-from-the-nfs-server">Installation step 4</a>
+blocks container traffic to the NFS server on every swarm node and shows how to check it from
+inside a lab. On the reference installation, a lab reached ports 2049 and 111 of the NFS server
+before this step, and neither after it. On the manager, the rule was in place before Docker
+started at boot, and it stayed through a Docker restart and a reboot. With the unit forced to
+fail, the manager rebooted with Docker stopped and no container running.</p>
+<p>Keep the NFS server off any network the labs can reach by other routes.</p>
+<h2 id="secrets">Secrets</h2>
+<ul>
+<li>On the control machine, the generated secrets are in <code>group_vars/all/vault.yml</code> and
+  <code>group_vars/all/grpc-tls.yml</code>, encrypted with <code>ansible-vault</code>. <code>.vault-pass</code> decrypts them:
+  keep it out of version control, and back it up apart from the inventory.</li>
+<li>The lab wildcard private key is not in the vault: it is the PEM file you pass to
+  <code>place-lab-cert.yml</code>. Protect and back it up like the vault password. On the swarm nodes it
+  is <code>/etc/mydocker/labs.key</code>, mode 0600.</li>
+<li>The helper scripts print no secret. Read one with
+  <code>ansible-vault view --vault-password-file .vault-pass &lt;file&gt;</code>.</li>
+<li>On the hosts, secrets are in plain files: the back configuration under
+  <code>/etc/spring-configuration/</code> (database password, session signing key, SMTP password) on the
+  web node, and the Docker API configuration and gRPC key under <code>/etc/docker-api/</code> on the
+  manager. Give shell access to the web node and the manager to operators only.</li>
+<li>Lab credentials appear in the arguments of each lab's Swarm service. Any user who can run
+  <code>docker</code> on the manager can read them.</li>
+<li>The gRPC CA key is not kept: <code>make-grpc-tls.sh</code> deletes it. To renew the certificates,
+  delete <code>grpc-tls.yml</code>, run the script again, then run <code>centralesupelec.mydocker.web</code>. That
+  play updates both the manager and the web node.</li>
+</ul>
+<h2 id="administrator-accounts">Administrator accounts</h2>
+<p>Administrators are granted in the database (see
+<a href="../installation/#6-create-the-first-administrator">step 6</a>), then from the Admin pages by
+another administrator. The identity provider grants the teacher role only, through the realm
+role <code>teacher</code>.</p>
+<hr />
+<p>Previous: <a href="../operations/">Operations</a> | <a href="../">Overview</a> | Next: <a href="../not-covered/">Not covered</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

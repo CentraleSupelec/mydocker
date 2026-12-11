@@ -1,0 +1,27 @@
+---
+# Put the lab wildcard certificate on every swarm node, before the swarm play. The lab
+# reverse proxy bind-mounts caddy_cert_file_source_path and caddy_key_file_source_path from
+# the node it runs on; no collection task copies them.
+# Usage: ansible-playbook -i hosts --vault-password-file .vault-pass place-lab-cert.yml \
+#          -e lab_cert=/path/fullchain.pem -e lab_key=/path/privkey.pem
+- name: Lab wildcard certificate on the swarm nodes
+  hosts: docker_swarm
+  become: true
+  tasks:
+    - name: Create the certificate directory
+      ansible.builtin.file:
+        path: "{{ caddy_cert_file_source_path | dirname }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the certificate chain
+      ansible.builtin.copy:
+        src: "{{ lab_cert }}"
+        dest: "{{ caddy_cert_file_source_path }}"
+        mode: "0644"
+
+    - name: Copy the private key
+      ansible.builtin.copy:
+        src: "{{ lab_key }}"
+        dest: "{{ caddy_key_file_source_path }}"
+        mode: "0600"

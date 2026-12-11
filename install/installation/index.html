@@ -1,0 +1,1289 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Plateforme de TP numériques dans le cloud">
+      
+      
+        <meta name="author" content="CentraleSupélec">
+      
+      
+        <link rel="canonical" href="https://centralesupelec.github.io/mydocker/install/installation/">
+      
+      
+        <link rel="prev" href="../prerequisites/">
+      
+      
+        <link rel="next" href="../configuration/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Installation - MyDocker</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#installation" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="MyDocker" class="md-header__button md-logo" aria-label="MyDocker" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            MyDocker
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Installation
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/CentraleSupelec/mydocker" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    CentraleSupelec/mydocker
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="MyDocker" class="md-nav__button md-logo" aria-label="MyDocker" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    MyDocker
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/CentraleSupelec/mydocker" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    CentraleSupelec/mydocker
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Présentation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simple pour l'enseignant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../student_xp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simple pour l'étudiant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../other_ressources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Autres ressources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Production installation (English)
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Production installation (English)
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture and limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prerequisites/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prerequisites
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-prepare-the-control-machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Prepare the control machine
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-put-the-lab-certificate-on-the-swarm-nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Put the lab certificate on the swarm nodes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-install-docker-the-swarm-and-the-volume-plugin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Install Docker, the swarm and the volume plugin
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-block-lab-containers-from-the-nfs-server" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Block lab containers from the NFS server
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-install-the-web-node-and-the-docker-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Install the web node and the Docker API
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-create-the-first-administrator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Create the first administrator
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-register-the-cluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Register the cluster
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-create-a-compute-type-and-a-test-course" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Create a compute type and a test course
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-launch-a-first-lab-as-a-student" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Launch a first lab as a student
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Example inventory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../operations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../not-covered/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Not covered
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-prepare-the-control-machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Prepare the control machine
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-put-the-lab-certificate-on-the-swarm-nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Put the lab certificate on the swarm nodes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-install-docker-the-swarm-and-the-volume-plugin" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Install Docker, the swarm and the volume plugin
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-block-lab-containers-from-the-nfs-server" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Block lab containers from the NFS server
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-install-the-web-node-and-the-docker-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Install the web node and the Docker API
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-create-the-first-administrator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Create the first administrator
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-register-the-cluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Register the cluster
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-create-a-compute-type-and-a-test-course" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Create a compute type and a test course
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-launch-a-first-lab-as-a-student" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Launch a first lab as a student
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#notes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Notes
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="installation">Installation</h1>
+<p>Each step ends with a check. Do not go to the next step until the check passes. A green
+Ansible run is not proof: a play can finish without error while a service is down.</p>
+<p>Have the <a href="../prerequisites/">prerequisites</a> ready before step 1. Run every command from the
+inventory directory.</p>
+<h2 id="1-prepare-the-control-machine">1. Prepare the control machine</h2>
+<ol>
+<li>
+<p>Create a Python environment for Ansible. Run <code>python3 --version</code>.</p>
+<ul>
+<li>
+<p>Python 3.9, 3.10 or 3.11:</p>
+<p><code>sh
+python3 -m venv ~/mydocker-ansible</code></p>
+</li>
+<li>
+<p>Any other version, or <code>venv</code> fails with "ensurepip is not available": get Python 3.11
+  with <code>uv</code>, which installs it in your home directory:</p>
+<p><code>sh
+curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh
+~/.local/bin/uv venv --clear --python 3.11 --seed ~/mydocker-ansible</code></p>
+<p>The installer prints where it put <code>uv</code>; use that path if it is not <code>~/.local/bin</code>.
+<code>--clear</code> replaces what a failed <code>python3 -m venv</code> left behind.</p>
+</li>
+</ul>
+</li>
+<li>
+<p>Install Ansible in it:</p>
+<p><code>sh
+~/mydocker-ansible/bin/pip install "ansible-core~=2.15.0" netaddr==1.2.1
+export PATH=~/mydocker-ansible/bin:$PATH</code></p>
+<p>Run the <code>export</code> line again in every new terminal.</p>
+</li>
+<li>
+<p>Create an inventory directory and copy every file of the <a href="../examples/">examples</a> into it.</p>
+</li>
+<li>
+<p>Install the collection and the roles it uses:</p>
+<p><code>sh
+ansible-galaxy install -r requirements.yml --force</code></p>
+</li>
+<li>
+<p>Edit <code>hosts</code> and every file under <code>group_vars/</code> with your addresses, names and accounts.
+   <a href="../configuration/">Configuration reference</a> lists every value.</p>
+<p>Ansible connects as <code>ansible_user</code> with your default SSH key or the keys loaded in
+<code>ssh-agent</code>. For another key, add <code>ansible_ssh_private_key_file: ~/.ssh/&lt;key&gt;</code> to
+<code>group_vars/all/variables.yml</code>.</p>
+</li>
+<li>
+<p>Generate the secrets. <code>&lt;manager-ip&gt;</code> is the manager address the web node uses:</p>
+<p><code>sh
+bash make-secrets.sh .
+bash make-grpc-tls.sh . &lt;manager-ip&gt;
+EDITOR=nano ansible-vault edit --vault-password-file .vault-pass group_vars/all/vault.yml</code></p>
+<p>The last command opens the file in the <code>nano</code> editor. Replace <code>CHANGE_ME</code> with your SMTP password, or with <code>""</code> if your relay needs
+no login (see <a href="../configuration/#smtp">SMTP</a>). Save and quit. Keep <code>.vault-pass</code> out of
+version control. From now on, every Ansible command needs <code>--vault-password-file
+.vault-pass</code>.</p>
+</li>
+</ol>
+<p>Check:</p>
+<pre><code class="language-sh">ansible all -i hosts --vault-password-file .vault-pass -m ping
+</code></pre>
+<p>All four machines answer <code>pong</code>.</p>
+<h2 id="2-put-the-lab-certificate-on-the-swarm-nodes">2. Put the lab certificate on the swarm nodes</h2>
+<pre><code class="language-sh">ansible-playbook -i hosts --vault-password-file .vault-pass place-lab-cert.yml \
+  -e lab_cert=/path/to/fullchain.pem -e lab_key=/path/to/privkey.pem
+</code></pre>
+<p>Check: <code>/etc/mydocker/labs.crt</code> and <code>/etc/mydocker/labs.key</code> exist on the manager and on each
+worker.</p>
+<h2 id="3-install-docker-the-swarm-and-the-volume-plugin">3. Install Docker, the swarm and the volume plugin</h2>
+<pre><code class="language-sh">ansible-playbook -i hosts --vault-password-file .vault-pass centralesupelec.mydocker.swarm
+</code></pre>
+<p>This play installs Docker on the manager and the workers, mounts the NFS export on
+<code>/mnt/mydocker-fs</code>, creates the ready marker on the export, installs the volume plugin, creates
+the swarm, and starts the lab reverse proxy. Before the reverse proxy, it checks the lab
+certificate and key of step 2. It stops if they are not a usable pair on a node (mismatched,
+encrypted key, unreadable file), or if they are missing on every node that runs the reverse
+proxy, see <a href="../operations/#troubleshooting">Troubleshooting</a>.</p>
+<p>The play installs many packages from the Ubuntu mirror. The largest set is Ceph, about 300 MB
+(77 packages) per swarm node, installed even with <code>enable_ceph: false</code>. A download error
+(<code>Failed to fetch</code>, <code>503 Service Unavailable</code>) can hit any package. Run the play again; if the
+errors repeat, point <code>/etc/apt/sources.list</code> on the nodes at another Ubuntu mirror, then run it
+again. The blind test installation failed four times on mirror errors and finished after a
+mirror change; the failed runs did no harm. If a worker fails with "has no attribute
+'docker_worker_join_token'", the real error is the manager's, earlier in the output.</p>
+<p>Check on the manager:</p>
+<pre><code class="language-sh">sudo docker node ls                # three nodes, all Ready
+sudo docker service ls             # caddy_server 2/2, caddy_controller 1/1
+sudo docker node inspect --format '{{ .Description.Hostname }} {{ .Spec.Labels }}' \
+  $(sudo docker node ls -q)
+</code></pre>
+<p>Each worker must carry the labels <code>shared-pool:true</code> and <code>caddy_server:true</code>. Without
+<code>shared-pool</code>, labs stay pending with "no suitable node".</p>
+<p><code>caddy_controller</code> configures the lab reverse proxy. Without it, the addresses of new labs do
+not answer.</p>
+<p>Check on the manager and each worker:</p>
+<pre><code class="language-sh">findmnt /mnt/mydocker-fs           # the NFS export, not the local disk
+sudo docker plugin ls              # centralesupelec/mydockervolume:latest, enabled
+sudo docker plugin inspect -f '{{ .PluginReference }}' centralesupelec/mydockervolume
+                                   # docker.io/centralesupelec/mydockervolume:v1.4.0
+</code></pre>
+<p><code>docker plugin ls</code> always shows <code>latest</code>: the plugin is installed under that name. The second
+command shows the tag really installed, the one set in <code>docker_swarm_volume_plugin</code>.</p>
+<h2 id="4-block-lab-containers-from-the-nfs-server">4. Block lab containers from the NFS server</h2>
+<p>Labs run code you do not control, and the export trusts the swarm nodes as root. Without this
+step, a lab can reach the NFS server.</p>
+<pre><code class="language-sh">ansible-playbook -i hosts --vault-password-file .vault-pass nfs-isolation.yml
+</code></pre>
+<p>The play adds a rule to Docker's <code>DOCKER-USER</code> chain on each swarm node. It filters container
+traffic only; the node's own mount keeps working. A systemd unit adds the rule at boot, before
+Docker starts, and never removes it. Docker requires the unit: if the rule cannot be added,
+Docker does not start on that node, so no lab runs without it. See
+<a href="../operations/#troubleshooting">Troubleshooting</a>.</p>
+<p>Do not restart <code>mydocker-nfs-isolation</code> by hand: Docker requires it, so a restart of the unit
+restarts Docker and stops every lab on the node. Rerunning the play is safe.</p>
+<p>Check on the manager and each worker:</p>
+<pre><code class="language-sh">systemctl is-active mydocker-nfs-isolation          # active
+systemctl show -p Requires --value docker | grep -o mydocker-nfs-isolation   # mydocker-nfs-isolation
+sudo iptables -S DOCKER-USER                        # -A DOCKER-USER -d &lt;nfs-ip&gt;/32 -j DROP
+</code></pre>
+<p>After step 9, check from inside a running lab. <code>&lt;lab&gt;</code> is the lab's service name,
+<code>&lt;user id&gt;-&lt;course id&gt;</code>. Find the worker that runs it, on the manager:</p>
+<pre><code class="language-sh">sudo docker service ps &lt;lab&gt; --filter desired-state=running --format '{{ .Node }}'
+</code></pre>
+<p>Then, on that worker:</p>
+<pre><code class="language-sh">c=$(sudo docker ps -q -f label=com.docker.swarm.service.name=&lt;lab&gt;)
+echo &quot;$c&quot; | wc -w                                   # 1
+pid=$(sudo docker inspect -f '{{ .State.Pid }}' &quot;$c&quot;)
+sudo nsenter -t &quot;$pid&quot; -n timeout 5 bash -c '&lt;/dev/tcp/&lt;web-ip&gt;/443'; echo $?   # 0
+sudo nsenter -t &quot;$pid&quot; -n timeout 5 bash -c '&lt;/dev/tcp/&lt;nfs-ip&gt;/2049'; echo $?  # 124
+</code></pre>
+<p>The first test proves the check works: the lab reaches the web node. The second must time
+out (exit code 124): the rule drops the traffic. Exit code 0 means the lab reaches the NFS
+server. Any other code means the check itself failed.</p>
+<p>Machines with public addresses and no edge firewall: run <code>edge-firewall.yml</code> now and protect
+the web node, see
+<a href="../security/#machines-with-public-addresses-only">Machines with public addresses only</a>. Some of
+its checks wait for steps 5 and 9.</p>
+<h2 id="5-install-the-web-node-and-the-docker-api">5. Install the web node and the Docker API</h2>
+<pre><code class="language-sh">ansible-playbook -i hosts --vault-password-file .vault-pass centralesupelec.mydocker.web
+</code></pre>
+<p>This play installs the Docker API on the manager, then PostgreSQL, the back, the front and
+nginx on the web node, with the Let's Encrypt certificate. It also checks that the back trusts
+the lab certificate: it fails if <code>https://mydocker-trust-probe.&lt;lab domain&gt;</code> presents an
+untrusted chain. Do not set <code>test_connection_disable_ssl_validation: true</code> to get past it: that
+turns off the back's certificate check of every lab. Fix the cause instead, see
+<a href="../operations/#troubleshooting">Troubleshooting</a>.</p>
+<p>On the first run, the play checks for <code>sentry-cli</code> and prints one red error:
+<code>command -v sentry-cli &gt;/dev/null 2&gt;&amp;1</code> with <code>"rc": 127</code>, then <code>...ignoring</code>. It then installs
+<code>sentry-cli</code> from <code>sentry.io</code>, see <a href="../architecture/#network-flows-and-ports">Network flows and ports</a>.
+The error is expected; a later run does not show it.</p>
+<p>Check on the manager:</p>
+<pre><code class="language-sh">systemctl is-active thuv-docker    # active
+</code></pre>
+<p>Check on the web node:</p>
+<pre><code class="language-sh">systemctl is-active thuv nginx     # active, active
+systemctl is-enabled thuv nginx    # enabled, enabled
+sudo journalctl -u thuv -n 50      # no stack trace, no restart loop
+</code></pre>
+<p>Then open <code>https://&lt;web name&gt;</code>: the login page loads with a valid certificate.</p>
+<p>If the play failed once, nginx can stay stopped after a later green run. Start it with
+<code>sudo systemctl restart nginx</code>.</p>
+<p>If the play fails on <code>Pull rsync image</code> with "Permission denied", see
+<a href="../operations/#troubleshooting">Troubleshooting</a>.</p>
+<p>Then add the hook that reloads nginx after each web certificate renewal, see
+<a href="../operations/#web-certificate-renewal">Web certificate renewal</a>.</p>
+<h2 id="6-create-the-first-administrator">6. Create the first administrator</h2>
+<p>The identity provider gives the teacher role; only an administrator gives the administrator
+role, and a fresh installation has none.</p>
+<ol>
+<li>Log in once through the web interface with the account that will be administrator. This
+   creates its user.</li>
+<li>
+<p>On the web node, give it the administrator role:</p>
+<p><code>sh
+sudo -u postgres psql thuv -c "INSERT INTO users_roles (user_id, role_id)
+  SELECT u.id, r.id FROM users u, roles r
+  WHERE u.username = '&lt;username&gt;' AND r.name = 'ROLE_ADMIN';"</code></p>
+</li>
+<li>
+<p>Log out and log in again.</p>
+</li>
+</ol>
+<p>Use an account that also has the <code>teacher</code> realm role: step 8 creates a course with it.
+<code>psql</code> may print "could not change directory"; it is harmless.</p>
+<p>Check: the Admin pages list Clusters, Compute types and Users. A teacher already sees an admin
+link, for courses, before this step; only an administrator sees these three entries.</p>
+<h2 id="7-register-the-cluster">7. Register the cluster</h2>
+<p>A fresh installation has no cluster.</p>
+<ol>
+<li>Admin &gt; Clusters &gt; Create: a name, Go address = the manager address you gave
+   <code>make-grpc-tls.sh</code>, port <code>50000</code>.</li>
+<li>
+<p>Restart the back. Cluster changes take effect only after a restart:</p>
+<p><code>sh
+sudo systemctl restart thuv</code></p>
+</li>
+</ol>
+<p>Use the manager address, not a host name. The back must resolve the Go address, and it must
+appear in the manager's certificate.</p>
+<p>Check: <code>sudo journalctl -u thuv -n 100</code> on the web node shows no gRPC error.</p>
+<h2 id="8-create-a-compute-type-and-a-test-course">8. Create a compute type and a test course</h2>
+<p>A fresh installation comes with the compute types <code>CPU</code>, <code>GPU</code> and <code>GPU (DGX)</code>. They use Ceph
+storage and no cluster, so they cannot run labs here.</p>
+<ol>
+<li>Admin &gt; Compute types &gt; Create: a name, for example <code>CPU (NFS)</code>, storage <code>NFS</code>, cluster =
+   the cluster from step 7. Leave Technical identifier empty. The form can then show an error:
+   reload the Compute types page, the type is in the list. Do not create it again.</li>
+<li>Admin &gt; Courses, create a course. On the first tab:<ul>
+<li>a title,</li>
+<li>a description (marked <code>*</code>, required),</li>
+<li>status <code>READY</code>, so that students can join,</li>
+<li>Add a session: a title, a number of students, a start date and time, an end date and
+  time. All are required, and a course cannot be created without a session. Type dates as
+  <code>DD/MM/YYYY</code>, even in the English interface. While a value is missing, Create the course
+  stays greyed out, with no message.</li>
+</ul>
+</li>
+<li>On the Technical information tab:<ul>
+<li>image: a stock image is enough, for example <code>linuxserver/webtop:ubuntu-xfce</code>,</li>
+<li>Add a port: title <code>Desktop</code>, connection type <code>HTTP</code>, port <code>3000</code>, Required ticked,</li>
+<li>Command: clear it. The form fills it with <code>{{USERNAME}} {{PASSWORD}}</code>, which only images
+  built for MyDocker accept; a stock image exits at once and restarts in a loop,</li>
+<li>compute type: the one from 1. The stock types have no cluster, and a lab on them fails,</li>
+<li>2 vCPU, 4 GB,</li>
+<li>tick Enable a work volume for this environment: path <code>/config</code>, storage size <code>2048</code> MB.</li>
+</ul>
+</li>
+<li>Create the course.</li>
+</ol>
+<p>This test image has no login: anyone who knows a lab's address can use it. Delete the course
+after step 9 and the mail test in <a href="../operations/#mail">Mail</a>.</p>
+<p>Check: as the teacher, open the course join link (see step 9). The lab starts by itself and
+opens at <code>https://&lt;random&gt;.&lt;lab domain&gt;</code>: after one to two minutes for the first lab on a
+worker, which pulls the image, and in about 15 seconds once the worker has it.</p>
+<h2 id="9-launch-a-first-lab-as-a-student">9. Launch a first lab as a student</h2>
+<ol>
+<li>Copy the course join link. Students join at <code>https://&lt;web name&gt;/shell/join/&lt;course link&gt;</code>.</li>
+<li>Log in as a student account (no <code>teacher</code> role) and open the link. The first visit starts
+   the lab by itself.</li>
+</ol>
+<p>Check:</p>
+<ul>
+<li>The lab opens in the browser.</li>
+<li>On a worker, the student's work volume is under <code>/mnt/mydocker-fs</code>.</li>
+<li>The NFS check of <a href="#4-block-lab-containers-from-the-nfs-server">step 4</a> prints <code>0</code>, then
+  <code>124</code>.</li>
+</ul>
+<p>After a course change, a running lab keeps its old settings: Shutdown environment, then Request
+environment.</p>
+<p>After a page reload, the course page can show Request an environment while the lab still
+runs. Click it: it opens the same running lab, at the same address.</p>
+<p>After a fresh login, the course card is collapsed and its buttons are hidden. Click the course
+title to show them.</p>
+<h2 id="notes">Notes</h2>
+<ul>
+<li>The pages say "reference installation" for the installation they were written from, and
+  "blind test installation" for a later installation made from these pages alone, on machines
+  with public addresses only.</li>
+<li>The reference installation used <code>nip.io</code> names, a wildcard certificate for both names, a
+  mail catcher instead of an SMTP relay, and a test Keycloak. None of these is part of the
+  procedure above.</li>
+<li>The student folder (<code>/student</code> in the course) is created owned by <code>root</code> with mode 755. An
+  image that runs as a non-root user cannot write to it.</li>
+<li>After you create a cluster, the front shows "The compute type has been created". The cluster
+  is created; the message is wrong.</li>
+<li>Until an administrator writes a welcome text (Admin &gt; Content management), the browser
+  console shows "Failed to load welome content" on every page. It is harmless.</li>
+<li>Some texts are in French only, whatever the interface language: confirmation dialogs
+  ("Confirmer", "Annuler") and the login link mail.</li>
+</ul>
+<hr />
+<p>Previous: <a href="../prerequisites/">Prerequisites</a> | <a href="../">Overview</a> | Next: <a href="../configuration/">Configuration reference</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -1,0 +1,16 @@
+---
+# Manager and workers.
+docker_swarm_volume_backend: fs
+# Always an explicit tag, never latest. 1.4.0 is the first tag that honours the ready marker.
+docker_swarm_volume_plugin: centralesupelec/mydockervolume:v1.4.0
+
+# The role mounts this export on /mnt/mydocker-fs on every swarm node, before Docker starts.
+docker_swarm_volume_fs_nfs_source: 192.0.2.30:/export/mydocker
+# Mandatory with an NFS source: the plugin refuses volumes while this file is not readable,
+# so an unmounted export fails loudly instead of filling the local disk.
+docker_swarm_volume_fs_ready_marker: .mydocker-nfs-ready
+
+# Lab wildcard certificate for *.labs.example.org. These are paths ON THE SWARM NODES: the lab
+# reverse proxy bind-mounts them. place-lab-cert.yml copies the files there.
+caddy_cert_file_source_path: /etc/mydocker/labs.crt
+caddy_key_file_source_path: /etc/mydocker/labs.key

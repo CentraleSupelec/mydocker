@@ -1,0 +1,1414 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Plateforme de TP numériques dans le cloud">
+      
+      
+        <meta name="author" content="CentraleSupélec">
+      
+      
+        <link rel="canonical" href="https://centralesupelec.github.io/mydocker/install/operations/">
+      
+      
+        <link rel="prev" href="../examples/">
+      
+      
+        <link rel="next" href="../security/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Operations - MyDocker</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#operations" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="MyDocker" class="md-header__button md-logo" aria-label="MyDocker" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            MyDocker
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Operations
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/CentraleSupelec/mydocker" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    CentraleSupelec/mydocker
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="MyDocker" class="md-nav__button md-logo" aria-label="MyDocker" data-md-component="logo">
+      
+  <img src="../../assets/logo.svg" alt="logo">
+
+    </a>
+    MyDocker
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/CentraleSupelec/mydocker" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    CentraleSupelec/mydocker
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Présentation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user_guide/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simple pour l'enseignant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../student_xp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Simple pour l'étudiant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../other_ressources/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Autres ressources
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Production installation (English)
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Production installation (English)
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture and limits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prerequisites/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prerequisites
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Example inventory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#back-up-and-restore-the-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Back up and restore the database
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#upgrade-to-a-new-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrade to a new release
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#renew-the-lab-certificate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Renew the lab certificate
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#add-and-remove-a-worker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add and remove a worker
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#restarting-docker-on-a-swarm-node" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restarting Docker on a swarm node
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-to-watch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What to watch
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#web-certificate-renewal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Web certificate renewal
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#student-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Student data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mail" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mail
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Troubleshooting
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../not-covered/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Not covered
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#back-up-and-restore-the-database" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Back up and restore the database
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#upgrade-to-a-new-release" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrade to a new release
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#renew-the-lab-certificate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Renew the lab certificate
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#add-and-remove-a-worker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add and remove a worker
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#restarting-docker-on-a-swarm-node" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Restarting Docker on a swarm node
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-to-watch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What to watch
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#web-certificate-renewal" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Web certificate renewal
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#student-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Student data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mail" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mail
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#troubleshooting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Troubleshooting
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="operations">Operations</h1>
+<p>Run the Ansible commands from the inventory directory.</p>
+<h2 id="back-up-and-restore-the-database">Back up and restore the database</h2>
+<p>All MyDocker state except student work is in the PostgreSQL database <code>thuv</code> on the web node.
+Student work is on the NFS export; see
+<a href="../architecture/#recovery-obligations-for-storage">Recovery obligations</a>.</p>
+<p>Back up, on the web node:</p>
+<pre><code class="language-sh">sudo install -d -o postgres -m 700 /var/backups/mydocker
+sudo -u postgres pg_dump -Fc -f /var/backups/mydocker/thuv-$(date +%F).dump thuv
+</code></pre>
+<p>Copy the dump off the web node. A daily cron entry for <code>root</code> that keeps 14 days:</p>
+<pre><code class="language-text">30 2 * * * su postgres -c &quot;pg_dump -Fc -f /var/backups/mydocker/thuv-$(date +\%F).dump thuv&quot; &amp;&amp; find /var/backups/mydocker -name 'thuv-*.dump' -mtime +14 -delete
+</code></pre>
+<p>Restore, on the web node. This replaces the whole database:</p>
+<pre><code class="language-sh">sudo systemctl stop thuv
+sudo -u postgres dropdb thuv
+sudo -u postgres createdb -O thuv thuv
+sudo -u postgres pg_restore --no-owner --role=thuv -d thuv /var/backups/mydocker/&lt;file&gt;.dump
+sudo systemctl start thuv
+</code></pre>
+<p>Check: <code>systemctl is-active thuv</code> is <code>active</code>, the back log shows no stack trace, and you can
+log in.</p>
+<p>Keep the inventory and <code>.vault-pass</code> with the backups: rebuilding a lost web node needs them,
+then the restore above.</p>
+<p>The backup, its command as root, and the restore were run on the reference installation. The
+cron schedule itself was not.</p>
+<h2 id="upgrade-to-a-new-release">Upgrade to a new release</h2>
+<ol>
+<li>Back up the database (above). The back migrates the database schema when it starts; the
+   dump is your way back.</li>
+<li>Set the new <code>back_version</code>, <code>front_version</code> and <code>docker_api_version</code> in
+   <code>group_vars/all/variables.yml</code>.</li>
+<li>
+<p>Run the web play:</p>
+<p><code>sh
+ansible-playbook -i hosts --vault-password-file .vault-pass centralesupelec.mydocker.web</code></p>
+<p>On a web node that is already installed, this play prints one red error and goes on:
+<code>Timeout when waiting for 127.0.0.1:443 to stop</code>, then <code>...ignoring</code>. nginx already
+listens on 443, so the play skips its first-install nginx and certificate steps. The same
+error appears on every later run of the web play. The checks of step 4 confirm nginx.</p>
+<p>Every run of the web play restarts the Docker API (<code>thuv-docker</code>) on the manager. On the
+blind test installation, running labs kept running through it.</p>
+</li>
+<li>
+<p>Run the checks of <a href="../installation/#5-install-the-web-node-and-the-docker-api">step 5</a>.</p>
+</li>
+</ol>
+<p>Run on the reference installation between two releases with no database change between them,
+with two labs running: the play took a minute, the labs kept running, and the API answered
+again within two minutes after the play. An upgrade that migrates the database was not run.</p>
+<p>To change the volume plugin tag, set the new <code>docker_swarm_volume_plugin</code>, then:</p>
+<pre><code class="language-sh">ansible-playbook -i hosts --vault-password-file .vault-pass centralesupelec.mydocker.swarm \
+  -e docker_swarm_volume_upgrade=true
+</code></pre>
+<p>The plugin is disabled during the upgrade: run it when no lab is running. The plugin upgrade
+was not run on the reference installation.</p>
+<h2 id="renew-the-lab-certificate">Renew the lab certificate</h2>
+<p>The lab reverse proxy reads the certificate files when it starts. A file replaced on the node
+is not seen by the running proxy.</p>
+<ol>
+<li>
+<p>Copy the new files to every swarm node:</p>
+<p><code>sh
+ansible-playbook -i hosts --vault-password-file .vault-pass place-lab-cert.yml \
+  -e lab_cert=/path/to/fullchain.pem -e lab_key=/path/to/privkey.pem</code></p>
+</li>
+<li>
+<p>On the manager, run this command. It restarts the proxy on every node, one node at a time;
+   each proxy stops for a few seconds:</p>
+<p><code>sh
+sudo docker service update --force caddy_server</code></p>
+</li>
+</ol>
+<p>Check, on each swarm node, with the address of a running lab:</p>
+<pre><code class="language-sh">echo | openssl s_client -connect 127.0.0.1:443 -servername &lt;lab address&gt; 2&gt;/dev/null \
+  | openssl x509 -noout -enddate                     # the new expiry date
+</code></pre>
+<h2 id="add-and-remove-a-worker">Add and remove a worker</h2>
+<p>Add. The <code>shared-pool</code> label comes last: as soon as a worker carries it, new labs can start
+there, and they must not start before the NFS isolation rule is in place.</p>
+<ol>
+<li>Allow the new machine on the NFS export.</li>
+<li>Put it in <code>hosts</code> under <code>[docker_swarm_worker]</code>, with <code>caddy_server=true</code> and without
+   <code>labels</code>.</li>
+<li>
+<p>Run, in this order:</p>
+<p><code>sh
+ansible-playbook -i hosts --vault-password-file .vault-pass place-lab-cert.yml \
+  -e lab_cert=/path/to/fullchain.pem -e lab_key=/path/to/privkey.pem
+ansible-playbook -i hosts --vault-password-file .vault-pass centralesupelec.mydocker.swarm
+ansible-playbook -i hosts --vault-password-file .vault-pass nfs-isolation.yml</code></p>
+<p>If you use <code>edge-firewall.yml</code>, run it first, on the whole inventory, before these three
+commands: until the manager's rules include the new worker, the manager refuses its join.
+This order was not tried.</p>
+</li>
+<li>
+<p>Run the checks of <a href="../installation/#3-install-docker-the-swarm-and-the-volume-plugin">step 3</a>
+   and the host checks of <a href="../installation/#4-block-lab-containers-from-the-nfs-server">step 4</a>
+   on the new worker.</p>
+</li>
+<li>Add <code>labels='["shared-pool"]'</code> to the new worker in <code>hosts</code> and run the swarm play again,
+   on the whole inventory: do not use <code>--limit</code>, because a worker join needs the manager in
+   the run. The play is meant to add the label and change nothing else.</li>
+</ol>
+<p>Run on the reference installation by removing a worker and adding it back: in that run, the last
+swarm play changed only the label, and a lab then started on the worker with its files and
+without access to the NFS server.</p>
+<p>Remove. The labs on the worker restart on the other workers: students lose their session, not
+the files on their MyDocker volumes. On the reference installation a moved lab answered again
+within a minute. For a course with a TCP port (SSH, for example), the address students see is
+the address of the worker their lab started on, and it is not updated when the lab moves: after
+step 3, those students must stop their environment and request it again (from the design, not
+tried).</p>
+<ol>
+<li>If the lab DNS record points at this worker, take the worker out of the record and wait for
+   the record's lifetime (TTL) to pass.</li>
+<li>
+<p>On the manager, note the labs on the worker, then move them away:</p>
+<p><code>sh
+sudo docker node ps &lt;worker&gt; --filter desired-state=running --format '{{ .Name }}' \
+  | cut -d. -f1 | grep -v '^caddy_'
+sudo docker node update --availability drain &lt;worker&gt;</code></p>
+<p>The first command prints the lab names. <code>caddy_server</code> is left out: it is the lab proxy,
+which stops on a drained worker. Go on only when each lab runs on another worker, and its
+address answers:</p>
+<p><code>sh
+sudo docker service ps &lt;lab&gt; --filter desired-state=running --format '{{ .Node }} {{ .CurrentState }}'
+sudo docker service inspect &lt;lab&gt; --format '{{ index .Spec.Labels "caddy_0" }}'   # its address</code></p>
+</li>
+<li>
+<p>On the worker: <code>sudo docker swarm leave</code>.</p>
+</li>
+<li>On the manager: <code>sudo docker node rm &lt;worker&gt;</code>.</li>
+<li>Remove the worker from <code>hosts</code>. If you use <code>edge-firewall.yml</code>, run it again, so the other
+   nodes stop accepting swarm traffic from the removed machine.</li>
+<li>
+<p>Until the next two steps are done, the machine still mounts the export and can read every
+   student's files. Power off or wipe it. If it stays in use, on the machine: stop Docker,
+   unmount the export, check that no NFS mount is left, then delete the <code>/mnt/mydocker-fs</code>
+   line from <code>/etc/fstab</code> and the lab certificate and key (<code>caddy_cert_file_source_path</code>,
+   <code>caddy_key_file_source_path</code>). Docker can be started again after this.</p>
+<p><code>sh
+sudo systemctl stop docker.socket docker
+sudo umount /mnt/mydocker-fs
+findmnt -t nfs,nfs4                 # prints nothing</code></p>
+<p>If <code>findmnt</code> lists a mount, unmount its target with <code>sudo umount</code>, or reboot the machine.</p>
+</li>
+<li>
+<p>On the NFS server, remove the worker's address from the export and apply the change
+   (<code>sudo exportfs -ra</code> for a Linux server).</p>
+</li>
+<li>
+<p>If the machine still runs, a mount attempt from it must fail with <code>access denied by server</code>:</p>
+<p><code>sh
+sudo mkdir -p /root/nfs-check
+sudo mount -t nfs -o ro,soft &lt;nfs-ip&gt;:&lt;export path&gt; /root/nfs-check</code></p>
+<p>If the mount succeeds, run <code>sudo umount /root/nfs-check</code> and fix step 7.</p>
+</li>
+</ol>
+<h2 id="restarting-docker-on-a-swarm-node">Restarting Docker on a swarm node</h2>
+<p><code>sudo systemctl restart docker</code> stops every lab on that node. The volume plugin restarts with
+Docker, and each plugin start leaves extra mounts behind on current runc versions. After
+several restarts on one node, reboot it instead.</p>
+<h2 id="what-to-watch">What to watch</h2>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>Where</th>
+<th>Healthy</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Back</td>
+<td>Web node, <code>systemctl is-active thuv</code> and <code>systemctl is-enabled thuv</code></td>
+<td><code>active</code>, <code>enabled</code></td>
+</tr>
+<tr>
+<td>nginx</td>
+<td>Web node, <code>systemctl is-active nginx</code></td>
+<td><code>active</code></td>
+</tr>
+<tr>
+<td>Docker API</td>
+<td>Manager, <code>systemctl is-active thuv-docker</code></td>
+<td><code>active</code></td>
+</tr>
+<tr>
+<td>Swarm</td>
+<td>Manager, <code>sudo docker node ls</code></td>
+<td>All nodes <code>Ready</code></td>
+</tr>
+<tr>
+<td>NFS</td>
+<td>Each swarm node, <code>findmnt /mnt/mydocker-fs</code></td>
+<td>The export is mounted</td>
+</tr>
+<tr>
+<td>NFS free space</td>
+<td>One swarm node, <code>df -h /mnt/mydocker-fs</code></td>
+<td>Room for the rest of the term</td>
+</tr>
+<tr>
+<td>NFS isolation</td>
+<td>Each swarm node, <code>sudo iptables -C DOCKER-USER -d &lt;nfs-ip&gt; -j DROP</code></td>
+<td>Exit code 0 (the rule is in place)</td>
+</tr>
+<tr>
+<td>Database backup</td>
+<td>Off the web node</td>
+<td>A recent dump</td>
+</tr>
+<tr>
+<td>Web certificate</td>
+<td>Web node</td>
+<td>Renewed automatically; see <a href="#web-certificate-renewal">Web certificate renewal</a></td>
+</tr>
+<tr>
+<td>Lab certificate</td>
+<td>Swarm nodes</td>
+<td>Renewed by you, before it expires</td>
+</tr>
+<tr>
+<td>Host firewall, if you use <code>edge-firewall.yml</code></td>
+<td>Each swarm node, <code>systemctl is-active mydocker-edge-firewall</code></td>
+<td><code>active</code></td>
+</tr>
+<tr>
+<td>gRPC certificates</td>
+<td><code>grpc-tls.yml</code></td>
+<td>Expire 825 days after generation</td>
+</tr>
+</tbody>
+</table>
+<h2 id="web-certificate-renewal">Web certificate renewal</h2>
+<p>Two jobs renew the web certificate on the web node: certbot's own timer, twice a day, and a
+monthly <code>root</code> cron job that the installation adds, <code>letsencrypt renew &amp;&amp; service nginx restart</code>.
+The timer renews first but does not reload nginx, so nginx keeps the old certificate until the
+monthly job restarts it, up to a month later. The old certificate can expire in that time.</p>
+<p>After the installation, add a hook on the web node, so nginx loads each new certificate at once:</p>
+<pre><code class="language-sh">printf '#!/bin/sh\nsystemctl reload nginx\n' | sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
+sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
+</code></pre>
+<p>Check:</p>
+<pre><code class="language-sh">sudo /etc/letsencrypt/renewal-hooks/deploy/reload-nginx &amp;&amp; systemctl is-active nginx   # active
+</code></pre>
+<p>After a renewal, nginx serves the new certificate. These two commands print the same
+<code>notAfter=</code> line:</p>
+<pre><code class="language-sh">sudo openssl x509 -noout -enddate -in /etc/letsencrypt/live/&lt;web name&gt;/cert.pem
+echo | openssl s_client -connect 127.0.0.1:443 -servername &lt;web name&gt; 2&gt;/dev/null \
+  | openssl x509 -noout -enddate
+</code></pre>
+<p>The hook was not tried on the reference installation.</p>
+<h2 id="student-data">Student data</h2>
+<p>MyDocker never deletes student volumes. They stay on the export when a lab stops, and when a
+course is deleted: deleting a course only marks it deleted, and an administrator can restore
+it. On the blind test installation (see <a href="../installation/#notes">Notes</a>), the volumes of a
+deleted course were still on the export.</p>
+<p>On the export, a student's data is in these volumes, depending on the course settings:</p>
+<ul>
+<li><code>&lt;user id&gt;-&lt;course id&gt;</code>: the work volume of one course,</li>
+<li><code>student-&lt;user id&gt;</code>: the personal volume, shared across courses.</li>
+</ul>
+<p>To delete them, for example at the end of a term:</p>
+<ol>
+<li>Find the user's id, on the web node:
+   <code>sudo -u postgres psql thuv -c "SELECT id, username FROM users;"</code>.</li>
+<li>
+<p>On the manager, check that none of the student's labs runs. This prints nothing:</p>
+<p><code>sh
+sudo docker service ls --format '{{ .Name }}' | grep -E '^&lt;user id&gt;-' | grep -v -- '-admin$'</code></p>
+</li>
+<li>
+<p>On any swarm node, list the volumes and remove the student's:</p>
+<p><code>sh
+sudo docker volume ls
+sudo docker volume rm &lt;volume&gt;</code></p>
+</li>
+</ol>
+<p><code>docker volume ls</code> also lists <code>.mydocker-nfs-ready</code>. Never remove it: it is the ready marker,
+and without it no lab starts.
+<code>docker volume rm</code> deletes the folder and every file in it on the export. Only your NFS backup
+can bring it back. This removal was not run on the reference installation; it follows from the
+code of the volume plugin and of the Docker API.</p>
+<h2 id="mail">Mail</h2>
+<p>The back sends two kinds of mail only:</p>
+<ul>
+<li>deployment error mails, from worker autoscaling (not used by this installation),</li>
+<li>the login link for external access to a course, at <code>POST /api/auth/magic-link</code>, when a
+  course has external access on.</li>
+</ul>
+<p>To test the relay, use the test course of installation step 8 before you delete it, or a
+throwaway course created the same way. External access lets anyone with the link and any e-mail
+address in until its expiry date, so do not test on a real course.</p>
+<ol>
+<li>Admin &gt; Courses, edit the test course and tick Activate external access. A required field,
+   Expiration date of the external access, appears above the session dates. Fill it and save
+   the course.</li>
+<li>The course edit page now shows a link, <code>https://&lt;web name&gt;/course/&lt;course uuid&gt;/magic-link</code>.
+   Open it, enter an e-mail address, and click Send login link.</li>
+<li>On the web node, <code>sudo journalctl -u thuv | grep 'Magic link email sent'</code> shows
+   <code>Magic link email sent to &lt;address&gt;</code>, and the mail arrives. If it fails,
+   <code>grep 'Failed to send magic link email'</code> on the same log shows the relay's error.</li>
+</ol>
+<h2 id="troubleshooting">Troubleshooting</h2>
+<table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>Cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Lab stays pending, "no suitable node"</td>
+<td>No worker carries <code>shared-pool</code></td>
+<td>Add <code>labels='["shared-pool"]'</code> to the workers, run the swarm play</td>
+</tr>
+<tr>
+<td>Lab restarts in a loop, exit code 127</td>
+<td>The course Command expects an image built for MyDocker</td>
+<td>Clear the Command field of the course</td>
+</tr>
+<tr>
+<td>Back log: "Unable to resolve host"</td>
+<td>Cluster Go address is a host name the web node cannot resolve</td>
+<td>Use the manager address, then restart <code>thuv</code></td>
+</tr>
+<tr>
+<td>Swarm play stops: "/etc/mydocker/labs.crt and /etc/mydocker/labs.key on <node> are not a usable pair (...)"</td>
+<td>On that node the lab key does not match the certificate, is encrypted, or cannot be read</td>
+<td>Run <code>place-lab-cert.yml</code> with the matching certificate and an unencrypted key, then the swarm play. If <code>caddy_server</code> already runs, also run <code>sudo docker service update --force caddy_server</code> on the manager</td>
+</tr>
+<tr>
+<td>Swarm play stops: "No reverse proxy host of the swarm managed by <manager> has the certificate and key"</td>
+<td>The lab certificate or key is missing on every node with <code>caddy_server</code>, or <code>caddy_cert_file_source_path</code> or <code>caddy_key_file_source_path</code> names another path</td>
+<td>Check the two paths in <code>group_vars/docker_swarm/variables.yml</code>, run <code>place-lab-cert.yml</code>, then run the swarm play</td>
+</tr>
+<tr>
+<td>Web play fails on the trust probe of the lab domain with "internal_error"</td>
+<td>Collection older than 0.39.1: no certificate is served before the first lab exists</td>
+<td>Upgrade the collection, run the swarm play, then the web play</td>
+</tr>
+<tr>
+<td>Web play fails on the trust probe of the lab domain: "untrusted: ... PKIX path building failed" or "No subject alternative DNS name"</td>
+<td>The lab certificate does not chain to a public CA, or does not cover the lab domain</td>
+<td>Use a publicly trusted wildcard for the lab domain, run <code>place-lab-cert.yml</code>, then on the manager <code>sudo docker service update --force caddy_server</code></td>
+</tr>
+<tr>
+<td>Web play warns "JVM trust not checked: unreachable: ..."</td>
+<td>The web node cannot reach the reverse proxy: <code>mydocker-trust-probe.&lt;lab domain&gt;</code> does not resolve from the web node, port 443 is blocked between the web node and the swarm, or the proxy does not answer</td>
+<td>On the web node, <code>getent hosts mydocker-trust-probe.&lt;lab domain&gt;</code> must print a swarm node address (see <a href="../prerequisites/#tls-certificates">Prerequisites</a>). Then, on the manager, <code>sudo docker service ps caddy_server</code>. If a task is not running on a node, check that the lab certificate and key are on that node and print the same key: <code>sudo openssl x509 -noout -pubkey -in /etc/mydocker/labs.crt</code> and <code>sudo openssl pkey -pubout -in /etc/mydocker/labs.key</code>. Run <code>place-lab-cert.yml</code>, then the swarm play, then on the manager <code>sudo docker service update --force caddy_server</code>, then the web play</td>
+</tr>
+<tr>
+<td>Back stops at start: "Cannot pass null or empty values to constructor"</td>
+<td>Collection older than 0.39.0</td>
+<td>Upgrade the collection, run the web play</td>
+</tr>
+<tr>
+<td>Back down after a web node reboot, <code>systemctl is-enabled thuv</code> is <code>disabled</code></td>
+<td>Collection older than 0.39.0</td>
+<td><code>sudo systemctl enable --now thuv</code>, upgrade the collection</td>
+</tr>
+<tr>
+<td>Play fails: "Failed to find handler" on a <code>.zip</code></td>
+<td>Collection older than 0.39.0, <code>unzip</code> missing</td>
+<td>Upgrade the collection</td>
+</tr>
+<tr>
+<td>Volume errors: "backing store not ready"</td>
+<td>NFS export not mounted</td>
+<td><code>sudo mount /mnt/mydocker-fs</code>, then <code>sudo systemctl restart docker</code></td>
+</tr>
+<tr>
+<td>Docker inactive on a swarm node after boot, journal: "Dependency failed for Docker Application Container Engine"</td>
+<td><code>mydocker-nfs-isolation</code> or <code>mydocker-edge-firewall</code> could not add its rules, so Docker refused to start</td>
+<td><code>systemctl --failed</code> names the unit. <code>sudo journalctl -u &lt;unit&gt;</code>, fix the cause, then <code>sudo systemctl start docker</code></td>
+</tr>
+<tr>
+<td>Web play fails on <code>Pull rsync image</code>: "Permission denied"</td>
+<td>Collection older than 0.39.1: Ansible reused an SSH connection opened before the swarm play added <code>ansible_user</code> to the <code>docker</code> group</td>
+<td>Upgrade the collection and run the web play again. Or, on the control machine, <code>rm -f ~/.ansible/cp/*</code>, then run the web play again</td>
+</tr>
+<tr>
+<td>Site down after a green web play</td>
+<td>nginx stayed stopped after an earlier failed run</td>
+<td><code>sudo systemctl restart nginx</code></td>
+</tr>
+<tr>
+<td>Course change not applied</td>
+<td>The lab still runs with the old settings</td>
+<td>Shutdown environment, then Request environment</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<p>Previous: <a href="../examples/">Example inventory</a> | <a href="../">Overview</a> | Next: <a href="../security/">Security</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": [], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
