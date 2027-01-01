@@ -85,3 +85,18 @@ func TestVolumeInitServiceRemovedWhenItCompletes(t *testing.T) {
 	require.NoError(t, runVolumeInitService(cli, oneShotSpec()))
 	assert.Equal(t, []string{"init-id"}, removed())
 }
+
+func TestVolumeInitServiceRemovedWhenItsTaskIsShutdownOrOrphaned(t *testing.T) {
+	for _, state := range []swarm.TaskState{swarm.TaskStateShutdown, swarm.TaskStateOrphaned} {
+		t.Run(string(state), func(t *testing.T) {
+			cli, removed := oneShotDaemon(t, state)
+
+			err := runVolumeInitService(cli, oneShotSpec())
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), string(state))
+			assert.Contains(t, err.Error(), "mount failed")
+			assert.Equal(t, []string{"init-id"}, removed(), "the terminal one-shot is cleaned up")
+		})
+	}
+}
