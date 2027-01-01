@@ -233,6 +233,11 @@ func runVolumeInitService(dockerClient *client.Client, serviceSpec swarm.Service
 			logVolumeInit(dockerClient, serviceSpec.Name, task, time.Since(started))
 			remove()
 			return fmt.Errorf("volume init service failed: %s", task.Status.Err)
+		case swarm.TaskStateShutdown, swarm.TaskStateOrphaned:
+			// These states are terminal too: the one-shot will not run again.
+			logVolumeInit(dockerClient, serviceSpec.Name, task, time.Since(started))
+			remove()
+			return fmt.Errorf("volume init service stopped in state %s: %s", task.Status.State, task.Status.Err)
 		}
 
 		time.Sleep(100 * time.Millisecond)
